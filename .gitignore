@@ -1,0 +1,74 @@
+# Rust build artifacts
+/target
+/build
+
+# AI assistant / chatbot context files
+.claude
+.claude/
+.kiro
+.kiro/
+.codex
+.codex/
+.cursor/
+.aider*
+.continue/
+.copilot/
+.github/copilot/
+.ai/
+.aim/
+.agent/
+.agents/
+*.prompt
+*.context
+.rttx-context.md
+*-context.md
+.chat_history
+.chat_history/
+
+# LLM / RAG / embedding artifacts
+*.gguf
+*.onnx
+*.bin
+!src/**/*.bin
+
+# IDE and editor
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+
+# OS files
+.DS_Store
+.Spotlight-V100
+.Trashes
+desktop.ini
+
+# Environment and secrets
+.env
+.env.*
+*.pem
+*.key
+*.cert
+*.p12
+credentials*
+secrets*
+tokens*
+
+# Coverage and profiling
+/coverage
+*.profraw
+*.profdata
+lcov.info
+
+# Packaging
+*.flatpak
+.flatpak-builder/
+/repo
+
+# Misc
+__pycache__/
+node_modules/
+*.log
