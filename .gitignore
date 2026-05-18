@@ -20,10 +20,19 @@
 .agents/
 *.prompt
 *.context
-.rttx-context.md
 *-context.md
 .chat_history
 .chat_history/
+
+# AI orchestration
+.ktask/
+
+# AI memory / session files
+.rttx-context.md
+*.session.md
+*.memory.md
+*.conversation.md
+.prompt_cache/
 
 # LLM / RAG / embedding artifacts
 *.gguf
