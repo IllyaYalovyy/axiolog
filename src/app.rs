@@ -206,6 +206,69 @@ pub enum Edit {
     Child(Row),
 }
 
+fn quick_task(filter: Filter, draft: &str) -> bool {
+    matches!(filter, Filter::Open | Filter::Upcoming | Filter::Today)
+        && !draft.contains('\n')
+        && !draft.starts_with("# ")
+        && !draft.starts_with("## ")
+}
+
+impl Model {
+    pub fn section_mode(&self) -> bool {
+        match self.editing.as_ref() {
+            Some(Edit::Replace(row)) => row.section.is_some(),
+            Some(Edit::Child(_)) => false,
+            None => !quick_task(self.filter, &self.draft),
+        }
+    }
+
+    fn prepare_save(&mut self) -> Option<Action> {
+        let text = self.draft.trim();
+        if text.is_empty()
+            || ["[ ]", "[x]", "[X]"].contains(&text.strip_prefix("- ").unwrap_or(text))
+        {
+            self.error = Some("Enter a note or task title.".into());
+            return None;
+        }
+        if self.editing.is_none() {
+            self.top += 1;
+        }
+        Some(Action::Save(self.editing.clone(), self.draft.clone()))
+    }
+
+    fn convert(&mut self) {
+        if self.section_mode() && (self.draft.contains('\n') || self.draft.starts_with('#')) {
+            if !self.draft.ends_with('\n') {
+                self.draft.push('\n');
+            }
+            self.draft.push_str("- [ ] ");
+        } else {
+            self.draft = strip_task(&self.draft)
+                .map_or_else(|| format!("[ ] {}", self.draft), ToOwned::to_owned);
+        }
+        self.focus = (self.focus.0 + 1, false);
+    }
+
+    fn begin(&mut self, row: &Row, continuing: bool) -> bool {
+        if !self.draft.is_empty() || self.editing.is_some() {
+            self.error = Some("Save or cancel the current entry first.".into());
+            return false;
+        }
+        if continuing && let Some(section) = &row.section {
+            self.draft = section.continuation(row.day);
+            self.filter = Filter::Journal;
+            self.query.clear();
+            self.top += 1;
+        } else {
+            self.editing = Some(Edit::Replace(row.clone()));
+            self.draft.clone_from(&row.text);
+        }
+        self.focus = (self.focus.0 + 1, false);
+        self.error = None;
+        true
+    }
+}
+
 impl NativeModel for Model {
     type Event = Event;
 }
@@ -218,6 +281,10 @@ pub enum Event {
     Draft(String),
     Refresh,
     StartEdit(Row),
+    Continue(Row),
+    Follow(chrono::NaiveDate, String),
+    Heading,
+    Enter(String),
     Child,
     Cancel,
     Save,
@@ -321,15 +388,24 @@ impl Book {
             }
             _ if m.saving => return,
             Event::StartEdit(row) => {
-                if !m.draft.is_empty() || m.editing.is_some() {
-                    m.error =
-                        Some("Save or cancel the current entry before editing another.".into());
+                m.begin(row, false);
+                return;
+            }
+            Event::Continue(row) => {
+                if !m.begin(row, true) {
                     return;
                 }
-                m.editing = Some(Edit::Replace(row.clone()));
-                m.draft.clone_from(&row.text);
+            }
+            Event::Follow(day, anchor) => {
+                m.filter = Filter::Day(*day);
+                m.query.clear();
+                m.top += 1;
                 m.focus = (m.focus.0 + 1, false);
-                m.error = None;
+                action = Action::Follow(*day, anchor.clone());
+            }
+            Event::Heading => {
+                m.draft.insert_str(0, "## ");
+                m.focus = (m.focus.0 + 1, false);
                 return;
             }
             Event::Child => {
@@ -350,9 +426,7 @@ impl Book {
                 return;
             }
             Event::Convert => {
-                m.draft = strip_task(&m.draft)
-                    .map_or_else(|| format!("[ ] {}", m.draft), ToOwned::to_owned);
-                m.focus = (m.focus.0 + 1, false);
+                m.convert();
                 return;
             }
             Event::Schedule(days) => {
@@ -368,16 +442,13 @@ impl Book {
             Event::Check(row) => {
                 action = Action::Toggle(row.clone());
             }
-            Event::Save => {
-                let text = m.draft.trim();
-                if text.is_empty() || ["[ ]", "[x]", "[X]"].contains(&text) {
-                    m.error = Some("Enter a note or task title.".into());
-                    return;
-                }
-                action = Action::Save(m.editing.clone(), m.draft.clone());
-                if m.editing.is_none() {
-                    m.top += 1;
-                }
+            Event::Enter(text) if m.section_mode() => {
+                m.draft.clone_from(text);
+                return;
+            }
+            Event::Enter(_) | Event::Save => {
+                let Some(save) = m.prepare_save() else { return };
+                action = save;
             }
         }
         self.submit(&mut m, action);
@@ -417,6 +488,7 @@ impl Book {
 }
 
 pub fn strip_task(text: &str) -> Option<&str> {
+    let text = text.strip_prefix("- ").unwrap_or(text);
     ["[ ] ", "[x] ", "[X] "]
         .iter()
         .find_map(|marker| text.strip_prefix(marker))
@@ -437,6 +509,7 @@ fn schedule(text: &mut String, date: chrono::NaiveDate) {
 
 enum Action {
     Read,
+    Follow(chrono::NaiveDate, String),
     Extend,
     Refresh,
     Toggle(Row),
@@ -456,6 +529,12 @@ impl Request {
         let today = Local::now().date_naive();
         match &self.action {
             Action::Read | Action::Extend => {}
+            Action::Follow(day, anchor) => {
+                let row = journal.section(*day, anchor).ok_or_else(|| {
+                    anyhow!("Source section unavailable. Check the heading in {day}.md.")
+                })?;
+                return Ok((0, vec![row.clone()]));
+            }
             Action::Refresh => journal.refresh()?,
             Action::Toggle(row) => journal.toggle(row)?,
             Action::Save(Some(Edit::Replace(row)), text) => journal.edit(row, text)?,
@@ -463,12 +542,10 @@ impl Request {
 
             Action::Save(None, text) => {
                 let mut entry = text.clone();
-                if matches!(self.filter, Filter::Today | Filter::Upcoming | Filter::Open)
-                    && strip_task(text).is_none()
-                {
+                if quick_task(self.filter, text) && strip_task(text).is_none() {
                     entry.insert_str(0, "[ ] ");
                 }
-                if !entry.contains(" scheduled:: ") {
+                if quick_task(self.filter, text) && !entry.contains(" scheduled:: ") {
                     match self.filter {
                         Filter::Today => schedule(&mut entry, today),
                         Filter::Upcoming => schedule(&mut entry, today + chrono::Duration::days(1)),

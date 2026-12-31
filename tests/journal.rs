@@ -20,10 +20,9 @@ fn completing_an_older_task_survives_a_rebuild() -> anyhow::Result<()> {
     let journal = Journal::open(root.path())?;
     assert_eq!(journal.rows(Filter::Today, "", today)?, vec![]);
     assert_eq!(journal.rows(Filter::Done, "juniper costs", today)?.len(), 1);
-    assert_eq!(
-        fs::read_to_string(root.path().join("journal/2026-12-30.md"))?,
-        "- Juniper meeting\n  - [x] Review costs scheduled:: 2026-12-31\n"
-    );
+    let saved = fs::read_to_string(root.path().join("journal/2026-12-30.md"))?;
+    assert!(saved.starts_with("# December 30, 2026\n\n## "));
+    assert!(saved.ends_with("\n\nJuniper meeting\n  - [x] Review costs scheduled:: 2026-12-31\n"));
     Ok(())
 }
 
@@ -84,5 +83,79 @@ fn scrolling_keeps_siblings_together_and_refresh_respects_deleted_days() -> anyh
     journal.refresh()?;
     assert_eq!(journal.rows(Filter::Journal, "", day)?, vec![]);
     assert!(journal.toggle(&page[1]).is_err());
+    Ok(())
+}
+
+#[test]
+fn capture_writes_sections_and_searches_across_paragraphs() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let day = NaiveDate::from_ymd_opt(2026, 4, 1).unwrap();
+    let mut book = Journal::open(dir.path())?;
+    book.append(day, "A thought\n\nMore detail")?;
+    book.append(
+        day,
+        "## Juniper\n\nPlan\n\n### Decision\n\nKeep backups.\n- [ ] Check costs",
+    )?;
+    let data = fs::read_to_string(dir.path().join("journal/2026-04-01.md"))?;
+    assert!(data.contains("\n\nA thought\n\nMore detail\n"));
+    assert!(data.contains(" — Juniper\n\nPlan"));
+    assert_eq!(data.matches("\n## ").count(), 2);
+    assert_eq!(book.rows(Filter::Journal, "thought detail", day)?.len(), 1);
+    assert_eq!(
+        book.rows(Filter::Journal, "Juniper backups costs", day)?
+            .len(),
+        1
+    );
+    assert_eq!(book.rows(Filter::Journal, "thought costs", day)?.len(), 0);
+    let tasks = book.rows(Filter::Open, "Juniper costs", day)?;
+    assert_eq!(tasks[0].context, "Juniper › Decision");
+    book.toggle(&tasks[0])?;
+    assert_eq!(
+        fs::read_to_string(dir.path().join("journal/2026-04-01.md"))?,
+        data.replace("[ ]", "[x]")
+    );
+    Ok(())
+}
+
+#[test]
+fn edits_preserve_neighbors_and_ignore_fenced_syntax() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let day = NaiveDate::from_ymd_opt(2026, 4, 1).unwrap();
+    fs::create_dir(dir.path().join("journal"))?;
+    let path = dir.path().join("journal/2026-04-01.md");
+    let original = "- Old note\r\n\r\n## 09:15 — First\r\n\r\nParagraph\r\n\r\n## 09:15\r\n\r\n```md\r\n## sample\r\n- [ ] fake\r\n```\r\n- [ ] real\r\n";
+    fs::write(&path, original)?;
+    let mut book = Journal::open(dir.path())?;
+    assert_eq!(book.rows(Filter::Open, "", day)?.len(), 1);
+    let rows = book.rows(Filter::Journal, "", day)?;
+    assert_eq!(rows.len(), 3);
+    book.edit(&rows[1], "## Revised\n\nTwo\n\nParagraphs")?;
+    assert_eq!(
+        fs::read_to_string(path)?,
+        original.replace(
+            "First\r\n\r\nParagraph",
+            "Revised\r\n\r\nTwo\r\n\r\nParagraphs"
+        )
+    );
+    Ok(())
+}
+
+#[test]
+fn an_unfinished_code_example_cannot_swallow_new_notes() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let day = NaiveDate::from_ymd_opt(2026, 4, 1).unwrap();
+    let mut book = Journal::open(dir.path())?;
+    let path = dir.path().join("journal/2026-04-01.md");
+    let original = "## 10:00\n\n~~~md\n- [ ] Example\n";
+    fs::write(&path, original)?;
+    book.refresh()?;
+    assert!(book.append(day, "New note").is_err());
+    let section = &book.rows(Filter::Journal, "", day)?[0];
+    assert!(book.add_child(section, "[ ] Work").is_err());
+    assert_eq!(fs::read_to_string(&path)?, original);
+    book.edit(section, "~~~md\n- [ ] Example\n~~~")?;
+    book.append(day, "New note\n\n### Actions\n- [ ] Work")?;
+    let tasks = book.rows(Filter::Open, "Work", day)?;
+    assert_eq!(tasks[0].context, "New note › Actions");
     Ok(())
 }

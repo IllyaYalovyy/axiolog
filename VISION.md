@@ -1,7 +1,7 @@
 # Product Vision: Rust-Based Journal Note-Taking Application
 
-> **Axiolog** · See the [current desktop design](designs/RFC-001-desktop-journal.md)
-> and [usage guide](README.md). This original vision uses the working name
+> **Axiolog** · See the [desktop design](designs/RFC-001-desktop-journal.md),
+> [journal sections](designs/RFC-002-journal-sections.md) and [usage guide](README.md). This original vision uses the working name
 > `jot`. Axiolog uses RetroWork and GPUI, treats tasks as a primary workflow,
 > keeps AI optional and defers mobile support. Earlier alternatives and
 > performance budgets below are planning material.

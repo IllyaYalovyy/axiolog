@@ -62,7 +62,7 @@ impl Desktop {
         self.cx.simulate_input(self.window, text);
         self.snapshot();
         self.cx
-            .update_window(self.window, |_, window, cx| window.press("enter", cx))
+            .update_window(self.window, |_, window, cx| window.press("ctrl-enter", cx))
             .unwrap();
     }
 }
@@ -179,7 +179,15 @@ fn today_captures_tasks_and_restores_the_agenda(cx: &mut TestAppContext) {
     ui.wait(|s| s.find("doc.journal").is_some());
     ui.cx.simulate_keystrokes(ui.window, "ctrl-3");
     ui.wait(|s| s.find("doc.today").is_some_and(|n| n.selected));
-    ui.enter("Review the plan");
+    ui.cx.simulate_input(ui.window, "- [ ] Review the plan");
+    ui.snapshot();
+    ui.cx
+        .update_window(ui.window, |_, w, app| w.press("enter", app))
+        .unwrap();
+    ui.wait(|s| {
+        s.find("doc.row-0")
+            .is_some_and(|n| n.label.starts_with("Review the plan scheduled:: "))
+    });
     ui.wait(|s| s.find("doc.check-0").is_some());
     let shutdown = ui
         .cx
@@ -204,11 +212,82 @@ fn a_subtask_keeps_the_note_that_created_it(cx: &mut TestAppContext) {
     ui.click("doc.row-0");
     ui.click("doc.add-child");
     ui.enter("Send photos");
-    ui.wait(|s| s.find("doc.check-1").is_some());
+    ui.wait(|s| s.find("doc.check-0").is_some());
     ui.click("doc.open");
     ui.wait(|s| {
         s.find("doc.row-0").is_some_and(|node| {
             node.label == "Send photos" && node.value.as_deref() == Some("Field visit")
         })
     });
+}
+
+#[gpui::test]
+fn enter_writes_paragraphs_and_control_enter_starts_a_fresh_section(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ui = launch(cx, dir.path());
+    ui.wait(|s| s.find("doc.entry").is_some_and(|n| n.focused));
+    for line in [
+        "## Trip",
+        "A quiet morning.",
+        "",
+        "### Plans",
+        "- [ ] Visit museum",
+    ] {
+        ui.cx.simulate_input(ui.window, line);
+        ui.snapshot();
+        ui.cx
+            .update_window(ui.window, |_, w, app| w.press("enter", app))
+            .unwrap();
+        ui.snapshot();
+    }
+    assert!(ui.snapshot().find("doc.row-0").is_none());
+    ui.enter("Bring camera.");
+    ui.wait(|s| {
+        s.find("doc.row-0").is_some_and(|n| n.label == "Trip")
+            && s.find("doc.entry")
+                .is_some_and(|n| n.focused && n.value.as_deref() == Some(""))
+    });
+    ui.click("doc.check-0");
+    ui.wait(|s| s.find("doc.check-0").is_some_and(|n| n.selected));
+    ui.click("doc.continue-0");
+    ui.enter("Later on.");
+    ui.wait(|s| s.find("doc.row-1").is_some());
+    let file = dir
+        .path()
+        .join(format!("journal/{}.md", chrono::Local::now().date_naive()));
+    let md = fs::read_to_string(file).unwrap();
+    assert_eq!(md.matches(" — Trip").count(), 2);
+    assert!(md.contains("A quiet morning.\n\n### Plans\n- [x] Visit museum\nBring camera."));
+    assert!(md.contains("[Continued from "));
+    assert!(md.ends_with("\n\nLater on.\n"));
+    ui.click("doc.source-0-0");
+    ui.wait(|s| s.find("doc.row-1").is_none() && s.find("doc.check-0").is_some_and(|n| n.selected));
+}
+
+#[gpui::test]
+fn switching_views_does_not_turn_a_section_draft_into_a_task(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ui = launch(cx, dir.path());
+    ui.wait(|s| s.find("doc.entry").is_some_and(|n| n.focused));
+    ui.click("doc.heading");
+    ui.cx.simulate_input(ui.window, "Workshop");
+    ui.click("doc.today");
+    ui.cx
+        .update_window(ui.window, |_, w, app| w.press("enter", app))
+        .unwrap();
+    ui.snapshot();
+    ui.enter("Morning notes");
+    ui.wait(|s| {
+        s.find("doc.entry")
+            .is_some_and(|n| n.value.as_deref() == Some(""))
+    });
+    ui.click("doc.journal");
+    ui.wait(|s| s.find("doc.row-0").is_some_and(|n| n.label == "Workshop"));
+    ui.click("doc.row-0");
+    ui.enter(" updated");
+    ui.wait(|s| {
+        s.find("doc.row-0")
+            .is_some_and(|n| n.value.as_deref() == Some("## Workshop\n\nMorning notes updated"))
+    });
+    assert!(ui.snapshot().find("doc.check-0").is_none());
 }

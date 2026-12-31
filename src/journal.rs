@@ -1,11 +1,15 @@
 //! The journal files are authoritative. Row numbers are valid only for the
 //! snapshot that produced them, including when a task appears in another view.
 
+mod sections;
+pub use sections::{Part, Section};
+
 use std::{
     collections::BTreeMap,
     fs::{self, File},
     io::{self, Write},
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use anyhow::{Context, Result, bail, ensure};
@@ -31,6 +35,7 @@ pub struct Row {
     pub line: usize,
     pub depth: usize,
     pub text: String,
+    pub section: Option<Arc<Section>>,
     pub context: String,
     pub done: Option<bool>,
     pub scheduled: Option<NaiveDate>,
@@ -41,6 +46,12 @@ pub struct Row {
 impl Row {
     #[must_use]
     pub fn title(&self) -> &str {
+        if let Some(section) = &self.section {
+            if !section.heading.is_empty() {
+                return &section.heading;
+            }
+            return self.text.lines().next().unwrap_or_default();
+        }
         task(&self.text).1
     }
 }
@@ -62,6 +73,7 @@ fn date_in(text: &str, name: &str) -> Option<NaiveDate> {
 
 struct Snapshot {
     source: String,
+    rows: BTreeMap<usize, Row>,
     revision: u64,
 }
 
@@ -113,7 +125,7 @@ impl Journal {
         journal.index.execute_batch(
             "CREATE VIRTUAL TABLE search USING fts5(body, context, day UNINDEXED);
              CREATE TABLE blocks(id INTEGER PRIMARY KEY, day TEXT, line INTEGER,
-                root INTEGER, depth INTEGER, done INTEGER, scheduled TEXT, due TEXT);
+                root INTEGER, visible INTEGER, done INTEGER, scheduled TEXT, due TEXT);
              CREATE INDEX by_day ON blocks(day DESC, root DESC, line);",
         )?;
         journal.refresh()?;
@@ -171,9 +183,12 @@ impl Journal {
             [&key],
         )?;
         tx.execute("DELETE FROM blocks WHERE day = ?", [&key])?;
-        if let Some(text) = &source {
-            index_day(&tx, &key, text)?;
-        }
+        let rows = sections::parse(
+            day,
+            source.as_deref().unwrap_or_default(),
+            self.revision + 1,
+        );
+        index_day(&tx, &key, &rows)?;
         tx.commit()?;
         self.revision += 1;
         if let Some(source) = source {
@@ -181,6 +196,7 @@ impl Journal {
                 day,
                 Snapshot {
                     source,
+                    rows,
                     revision: self.revision,
                 },
             );
@@ -190,13 +206,11 @@ impl Journal {
         Ok(())
     }
 
-    /// Appends a bullet, optionally followed by indented child bullets.
+    /// Appends a timestamped Markdown section with an optional leading title.
     ///
     /// # Errors
     /// Rejects empty entries, external changes and failed writes.
     pub fn append(&mut self, day: NaiveDate, text: &str) -> Result<()> {
-        let text = text.trim();
-        ensure!(!text.is_empty(), "Write something first");
         let mut source = self
             .files
             .get(&day)
@@ -206,16 +220,24 @@ impl Journal {
         } else {
             "\n"
         };
-        if !source.is_empty() && !source.ends_with('\n') {
+        if source.is_empty() {
+            source = format!("# {}", day.format("%B %-d, %Y"));
+        }
+        sections::check_append(&source)?;
+        let time = chrono::Local::now().format("%H:%M").to_string();
+        let entry = sections::serialize(&time, text, newline)?;
+        if !source.ends_with('\n') {
             source.push_str(newline);
         }
-        source.push_str("- ");
-        source.push_str(&text.lines().collect::<Vec<_>>().join(newline));
+        if !source.ends_with(&format!("{newline}{newline}")) {
+            source.push_str(newline);
+        }
+        source.push_str(&entry);
         source.push_str(newline);
         self.write(day, source)
     }
 
-    /// Changes one bullet in place, leaving indentation and other bytes intact.
+    /// Changes a section or bullet in place, leaving indentation and other bytes intact.
     ///
     /// # Errors
     /// Rejects stale rows, invalid edits and failed writes.
@@ -232,10 +254,6 @@ impl Journal {
     }
 
     fn update(&mut self, row: &Row, text: &str, child: bool) -> Result<()> {
-        ensure!(
-            !text.trim().is_empty() && !text.contains(['\r', '\n']),
-            "Enter a single nonempty line"
-        );
         let snapshot = self.files.get(&row.day).context("The day was removed")?;
         ensure!(
             snapshot.revision == row.revision,
@@ -247,16 +265,34 @@ impl Journal {
             .take(row.line)
             .map(str::len)
             .sum();
+        let newline = if source.contains("\r\n") {
+            "\r\n"
+        } else {
+            "\n"
+        };
+        if let Some(section) = &row.section {
+            if child {
+                ensure!(
+                    !text.contains(['\r', '\n']) && !text.trim().is_empty(),
+                    "Enter one task"
+                );
+                sections::check_append(&source[start..section.end])?;
+                source.insert_str(section.end, &format!("{newline}- {text}"));
+            } else {
+                let replacement = sections::serialize(&section.time, text, newline)?;
+                source.replace_range(start..section.end, &replacement);
+            }
+            return self.write(row.day, source);
+        }
+        ensure!(
+            !text.trim().is_empty() && !text.contains(['\r', '\n']),
+            "Enter a single nonempty line for this bullet"
+        );
         let line = source[start..].lines().next().context("Missing line")?;
         ensure!(line.ends_with(&row.text), "The entry changed");
         let end = start + line.len();
         if child {
             let indent = &line[..line.len() - line.trim_start().len()];
-            let newline = if source.contains("\r\n") {
-                "\r\n"
-            } else {
-                "\n"
-            };
             let mut position = start;
             for part in source[start..].split_inclusive('\n') {
                 if position > start
@@ -313,7 +349,17 @@ impl Journal {
         self.replace(day, Some(source))
     }
 
-    /// Finds entries by word prefix across the bullet and its ancestors.
+    /// Resolves a local Markdown heading link against the current journal.
+    #[must_use]
+    pub fn section(&self, day: NaiveDate, anchor: &str) -> Option<&Row> {
+        self.files.get(&day)?.rows.values().find(|row| {
+            row.section
+                .as_ref()
+                .is_some_and(|section| section.anchor == anchor)
+        })
+    }
+
+    /// Finds entries by word prefix across section text and task context.
     ///
     /// # Errors
     /// Returns query and row decoding errors.
@@ -340,8 +386,8 @@ impl Journal {
             .collect::<Vec<_>>()
             .join(" AND ");
         let predicate = match filter {
-            Filter::Journal => "1",
-            Filter::Day(_) => "b.day = ?1",
+            Filter::Journal => "visible",
+            Filter::Day(_) => "visible AND b.day = ?1",
             Filter::Open => "done = 0",
             Filter::Done => "done = 1",
             Filter::Today => "done = 0 AND (scheduled <= ?1 OR due <= ?1)",
@@ -359,7 +405,7 @@ impl Journal {
             today
         };
         let sql = format!(
-            "SELECT b.day,line,depth,body,context,done,scheduled,due
+            "SELECT b.day,line
             FROM blocks b JOIN search ON search.rowid=b.id WHERE {predicate} {search}
             ORDER BY {order} b.day DESC,root DESC,line LIMIT ?3 OFFSET ?4"
         );
@@ -368,77 +414,42 @@ impl Journal {
         let mut matches = Vec::new();
         while let Some(r) = results.next()? {
             let day = r.get::<_, String>(0)?.parse()?;
-            matches.push(Row {
-                day,
-                line: r.get(1)?,
-                depth: r.get(2)?,
-                text: r.get(3)?,
-                context: r.get(4)?,
-                done: r.get(5)?,
-                scheduled: r
-                    .get::<_, Option<String>>(6)?
-                    .map(|d| d.parse())
-                    .transpose()?,
-                due: r
-                    .get::<_, Option<String>>(7)?
-                    .map(|d| d.parse())
-                    .transpose()?,
-                revision: self.files.get(&day).context("Missing day")?.revision,
-            });
+            let line: usize = r.get(1)?;
+            matches.push(
+                self.files
+                    .get(&day)
+                    .and_then(|s| s.rows.get(&line))
+                    .context("Missing journal entry")?
+                    .clone(),
+            );
         }
         Ok(matches)
     }
 }
 
-fn index_day(db: &Connection, day: &str, source: &str) -> Result<()> {
-    let mut parents = Vec::<(usize, &str)>::new();
-    let mut root = 0;
-    let mut fence = None;
+fn index_day(db: &Connection, day: &str, rows: &BTreeMap<usize, Row>) -> Result<()> {
     let mut insert = db.prepare(
-        "INSERT INTO blocks(day,line,root,depth,done,scheduled,due) VALUES(?,?,?,?,?,?,?)",
+        "INSERT INTO blocks(day,line,root,visible,done,scheduled,due) VALUES(?,?,?,?,?,?,?)",
     )?;
     let mut search = db.prepare("INSERT INTO search(rowid,body,context,day) VALUES(?,?,?,?)")?;
-    for (line, raw) in source.lines().enumerate() {
-        let trimmed = raw.trim_start();
-        if let Some(marker) = fence {
-            if trimmed.starts_with(marker) {
-                fence = None;
-            }
-            continue;
+    let mut root = 0;
+    let mut in_section = false;
+    for row in rows.values() {
+        in_section |= row.section.is_some();
+        let visible = !in_section || row.section.is_some();
+        if visible && row.depth == 0 {
+            root = row.line;
         }
-        if let Some(marker) = ["```", "~~~"].into_iter().find(|m| trimmed.starts_with(m)) {
-            fence = Some(marker);
-            continue;
-        }
-        let Some(text) = trimmed.strip_prefix("- ") else {
-            continue;
-        };
-        let indent = raw.len() - trimmed.len();
-        while parents.last().is_some_and(|(n, _)| *n >= indent) {
-            parents.pop();
-        }
-        if parents.is_empty() {
-            root = line;
-        }
-        let context = parents
-            .iter()
-            .map(|(_, t)| *t)
-            .collect::<Vec<_>>()
-            .join(" › ");
-        let (done, title) = task(text);
-        let scheduled = date_in(title, "scheduled::").map(|d| d.to_string());
-        let due = date_in(title, "due::").map(|d| d.to_string());
         insert.execute(params![
             day,
-            line,
+            row.line,
             root,
-            parents.len(),
-            done,
-            scheduled,
-            due
+            visible,
+            row.done,
+            row.scheduled.map(|d| d.to_string()),
+            row.due.map(|d| d.to_string())
         ])?;
-        search.execute(params![db.last_insert_rowid(), text, context, day])?;
-        parents.push((indent, title));
+        search.execute(params![db.last_insert_rowid(), row.text, row.context, day])?;
     }
     Ok(())
 }

@@ -1,6 +1,6 @@
 //! Native workbench document. Only the input controls retain toolkit state.
 
-use axiolog::{Filter, Row};
+use axiolog::{Filter, Part, Row, Section};
 use chrono::Local;
 use gpui::base::StyledExt as _;
 use gpui::{
@@ -11,7 +11,7 @@ use gpui::{
     component::{
         ActiveTheme as _, Icon, Sizable as _,
         button::{Button, ButtonVariants as _},
-        input::{Input, InputEvent, InputState},
+        input::{Input, InputEvent, InputState, Textarea, TextareaState},
     },
     div, list,
     prelude::FluentBuilder as _,
@@ -30,7 +30,8 @@ type View<'a> = ViewContext<'a, Event>;
 pub struct JournalView(RefCell<Option<Fields>>);
 
 struct Fields {
-    draft: Entity<InputState>,
+    draft: Entity<TextareaState>,
+    multiline: bool,
     search: Entity<InputState>,
     _subscriptions: [Subscription; 2],
     focus: u64,
@@ -42,9 +43,11 @@ struct Fields {
 
 impl Fields {
     fn new(cx: &mut View<'_>, document: u64) -> Self {
-        let draft = cx
-            .app
-            .new(|app| InputState::new(cx.window, app).placeholder("Write a note or task…"));
+        let draft = cx.app.new(|app| {
+            TextareaState::new(cx.window, app)
+                .auto_grow(2, 9)
+                .placeholder("Write a thought…")
+        });
         let search = cx
             .app
             .new(|app| InputState::new(cx.window, app).placeholder("Search   Ctrl+K"));
@@ -60,8 +63,16 @@ impl Fields {
                         app,
                     );
                 }
-                InputEvent::PressEnter { .. } => {
-                    update.send(Event::Save, window, app);
+                InputEvent::PressEnter { secondary, .. } => {
+                    update.send(
+                        if *secondary {
+                            Event::Save
+                        } else {
+                            Event::Enter(input.read(app).value().to_string())
+                        },
+                        window,
+                        app,
+                    );
                 }
                 _ => {}
             },
@@ -82,6 +93,7 @@ impl Fields {
         );
         Self {
             draft,
+            multiline: true,
             search,
             _subscriptions: [edit, find],
             focus: 0,
@@ -92,21 +104,33 @@ impl Fields {
         }
     }
     fn sync(&mut self, model: &Model, cx: &mut View<'_>) {
-        for (input, value) in [(&self.draft, &model.draft), (&self.search, &model.query)] {
-            if input.read(cx.app).value().as_ref() != value {
-                input.update(cx.app, |field, app| {
-                    field.set_value(value.clone(), cx.window, app);
-                });
-            }
+        if self.multiline != model.section_mode() {
+            self.multiline = model.section_mode();
+            self.draft.update(cx.app, |field, app| {
+                field.set_submit_on_enter(!self.multiline, app);
+            });
+        }
+        if self.focus != model.focus.0 && self.draft.read(cx.app).value().as_ref() != model.draft {
+            self.draft.update(cx.app, |field, app| {
+                field.set_value(model.draft.clone(), cx.window, app);
+                let end = model.draft.len();
+                field.set_selected_range(end..end, app);
+            });
+        }
+        if self.focus != model.focus.0 && self.search.read(cx.app).value().as_ref() != model.query {
+            self.search.update(cx.app, |field, app| {
+                field.set_value(model.query.clone(), cx.window, app);
+            });
         }
         if self.focus != model.focus.0 || cx.take_keyboard() {
             self.focus = model.focus.0;
-            let field = if model.focus.1 {
-                &self.search
+            if model.focus.1 {
+                self.search
+                    .update(cx.app, |field, app| field.focus(cx.window, app));
             } else {
-                &self.draft
-            };
-            field.update(cx.app, |field, app| field.focus(cx.window, app));
+                self.draft
+                    .update(cx.app, |field, app| field.focus(cx.window, app));
+            }
         }
     }
 }
@@ -124,6 +148,24 @@ fn button(cx: &View<'_>, id: &str, label: &str, event: Event, selected: bool) ->
             button.ghost()
         })
         .child(cx.observe(Control::new(id, Role::Button, label).selected(selected)))
+        .into_any_element()
+}
+
+fn draft_field(cx: &View<'_>, input: &Entity<TextareaState>) -> AnyElement {
+    let field = input.read(cx.app);
+    let focused = field.focus_handle(cx.app).is_focused(cx.window);
+    div()
+        .relative()
+        .min_w_0()
+        .flex_1()
+        .child(Textarea::new(input))
+        .child(
+            cx.observe(
+                Control::new("entry", Role::TextField, "Journal entry")
+                    .focused(focused)
+                    .value(field.value().to_string()),
+            ),
+        )
         .into_any_element()
 }
 
@@ -296,6 +338,9 @@ fn navigation(model: &Model, cx: &View<'_>) -> AnyElement {
 }
 
 fn capture_hint(model: &Model) -> &'static str {
+    if model.section_mode() {
+        return "Enter for a new line · Ctrl+Enter to save";
+    }
     if model.editing.is_some() {
         return "Enter to save";
     }
@@ -325,9 +370,8 @@ fn edit_header(edit: &Edit, model: &Model, cx: &View<'_>) -> AnyElement {
     .into_any_element()
 }
 
-fn composer(model: &Model, fields: &Fields, cx: &View<'_>) -> AnyElement {
-    let theme = cx.app.theme();
-    let heading = match model.filter {
+fn view_title(filter: Filter) -> &'static str {
+    match filter {
         Filter::Journal => "Journal",
         Filter::Open => "Open tasks",
         Filter::Today => "Today",
@@ -335,12 +379,18 @@ fn composer(model: &Model, fields: &Fields, cx: &View<'_>) -> AnyElement {
         Filter::Overdue => "Overdue",
         Filter::Done => "Completed",
         Filter::Day(_) => "Journal entry",
-    };
-    let task = strip_task(&model.draft).is_some();
+    }
+}
+
+fn composer(model: &Model, fields: &Fields, cx: &View<'_>) -> AnyElement {
+    let theme = cx.app.theme();
+    let task = strip_task(&model.draft).is_some() && !model.draft.contains('\n');
     let title = if model.saving {
         "Saving…"
     } else if model.editing.is_some() {
         "Save"
+    } else if model.section_mode() {
+        "Save section"
     } else {
         "Add"
     };
@@ -355,7 +405,12 @@ fn composer(model: &Model, fields: &Fields, cx: &View<'_>) -> AnyElement {
                 .items_center()
                 .justify_between()
                 .mb_2()
-                .child(div().font_semibold().text_size(px(23.)).child(heading))
+                .child(
+                    div()
+                        .font_semibold()
+                        .text_size(px(23.))
+                        .child(view_title(model.filter)),
+                )
                 .child(
                     div()
                         .text_color(theme.muted_foreground)
@@ -370,7 +425,7 @@ fn composer(model: &Model, fields: &Fields, cx: &View<'_>) -> AnyElement {
                 .flex()
                 .items_center()
                 .gap_2()
-                .child(field(cx, &fields.draft, "entry", "Journal entry"))
+                .child(draft_field(cx, &fields.draft))
                 .child(button(cx, "save", title, Event::Save, true)),
         )
         .child(
@@ -379,10 +434,20 @@ fn composer(model: &Model, fields: &Fields, cx: &View<'_>) -> AnyElement {
                 .gap_1()
                 .items_center()
                 .flex_wrap()
+                .when(
+                    model.section_mode() && !task && !model.draft.starts_with('#'),
+                    |s| s.child(button(cx, "heading", "Heading", Event::Heading, false)),
+                )
                 .child(button(
                     cx,
                     "convert",
-                    if task { "Task" } else { "Make task" },
+                    if task {
+                        "Task"
+                    } else if model.draft.contains('\n') || model.draft.starts_with('#') {
+                        "Add task"
+                    } else {
+                        "Make task"
+                    },
                     Event::Convert,
                     task,
                 ))
@@ -404,8 +469,10 @@ fn composer(model: &Model, fields: &Fields, cx: &View<'_>) -> AnyElement {
                         .ml_2()
                         .text_xs()
                         .text_color(theme.muted_foreground)
-                        .child(if task {
-                            "Add due:: YYYY-MM-DD for a deadline"
+                        .child(if task && !model.section_mode() {
+                            "Enter to save · due:: YYYY-MM-DD"
+                        } else if task {
+                            "Ctrl+Enter to save · due:: YYYY-MM-DD"
                         } else {
                             capture_hint(model)
                         }),
@@ -482,7 +549,11 @@ fn stream(model: &Model, fields: &mut Fields, cx: &View<'_>) -> AnyElement {
                         .child(div().flex_1().h(px(1.)).bg(theme.border)),
                 )
             })
-            .child(entry(row, index, grouped, &observer, &sink, app))
+            .child(if let Some(section) = &row.section {
+                section_view(row, section, index, &observer, &sink, app)
+            } else {
+                entry(row, &index.to_string(), grouped, &observer, &sink, app)
+            })
             .into_any_element()
     })
     .flex_1()
@@ -490,9 +561,154 @@ fn stream(model: &Model, fields: &mut Fields, cx: &View<'_>) -> AnyElement {
     .into_any_element()
 }
 
+fn section_action(
+    id: String,
+    label: &str,
+    event: Event,
+    observer: &Observer,
+    sink: &std::rc::Rc<EventSink<Event>>,
+) -> AnyElement {
+    let target = sink.clone();
+    let icon = if matches!(event, Event::Continue(_)) {
+        IconName::CornerDownRight
+    } else {
+        IconName::BookOpen
+    };
+    div()
+        .relative()
+        .flex()
+        .flex_none()
+        .child(
+            Button::new(SharedString::from(id.clone()))
+                .small()
+                .ghost()
+                .icon(icon)
+                .label(label.to_owned())
+                .on_click(move |_, window, app| {
+                    target.send_from(window, app, |_| Some(event.clone()));
+                }),
+        )
+        .child(observer.observe(Control::new(id, Role::Button, label)))
+        .into_any_element()
+}
+
+fn task_key(index: usize, number: usize) -> String {
+    if number == 0 {
+        index.to_string()
+    } else {
+        format!("{index}-{number}")
+    }
+}
+
+fn section_view(
+    row: &Row,
+    section: &Section,
+    index: usize,
+    observer: &Observer,
+    sink: &std::rc::Rc<EventSink<Event>>,
+    app: &App,
+) -> AnyElement {
+    let theme = app.theme();
+    let id = format!("row-{index}");
+    let edit = std::rc::Rc::new(Event::StartEdit(row.clone()));
+    let edit_heading = edit.clone();
+    let resume = Event::Continue(row.clone());
+    let target = sink.clone();
+    let heading = div()
+        .id(SharedString::from(id.clone()))
+        .relative()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .items_center()
+        .gap_3()
+        .cursor_pointer()
+        .py_1()
+        .child(
+            div()
+                .text_color(theme.muted_foreground)
+                .text_size(px(13.))
+                .child(section.time.clone()),
+        )
+        .child(
+            div()
+                .text_size(px(17.))
+                .font_semibold()
+                .child(section.heading.clone()),
+        )
+        .child(observer.observe(Control::new(id, Role::Row, row.title()).value(row.text.clone())))
+        .on_click(move |_, window, app| {
+            target.send_from(window, app, |_| Some((*edit_heading).clone()));
+        });
+    let id = format!("continue-{index}");
+    let mut content = div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .py_3()
+        .border_b_1()
+        .border_color(theme.border)
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(heading)
+                .child(section_action(id, "Continue", resume, observer, sink)),
+        );
+    let mut task_number = 0;
+    for (i, part) in section.parts.iter().enumerate() {
+        let target = sink.clone();
+        let edit = edit.clone();
+        let body = div()
+            .id(SharedString::from(format!("part-{index}-{i}")))
+            .py_1()
+            .rounded_sm()
+            .text_size(px(15.))
+            .cursor_pointer()
+            .hover(|s| s.bg(theme.muted))
+            .on_click(move |_, window, app| {
+                target.send_from(window, app, |_| Some((*edit).clone()));
+            });
+        let body = match part {
+            Part::Continuation { label, day, anchor } => {
+                content = content.child(div().flex().child(section_action(
+                    format!("source-{index}-{i}"),
+                    label,
+                    Event::Follow(*day, anchor.clone()),
+                    observer,
+                    sink,
+                )));
+                continue;
+            }
+            Part::Heading(text) => body.mt_1().font_semibold().child(text.clone()),
+            Part::Prose(text) => body.child(text.clone()),
+            Part::Bullet(depth, text) => body
+                .pl(px(
+                    16. * f32::from(u8::try_from((*depth).min(8)).unwrap_or(8))
+                ))
+                .child(format!("•  {text}")),
+            Part::Code(text) => body
+                .bg(theme.muted)
+                .px_2()
+                .text_size(px(13.))
+                .font_family("monospace")
+                .child(text.clone()),
+            Part::Task(task) => {
+                let key = task_key(index, task_number);
+                content = content.child(entry(task, &key, true, observer, sink, app));
+                task_number += 1;
+                continue;
+            }
+        };
+        content = content.child(body);
+    }
+    content.into_any_element()
+}
+
 fn entry(
     row: &Row,
-    index: usize,
+    index: &str,
     grouped: bool,
     cx: &Observer,
     sink: &std::rc::Rc<EventSink<Event>>,
@@ -508,7 +724,11 @@ fn entry(
     let task = row.done.is_some();
     let checked = row.done == Some(true);
     let depth = u8::try_from(row.depth.min(8)).unwrap_or(8);
-    let id = format!("row-{index}");
+    let id = if grouped && task && row.section.is_none() {
+        format!("task-{index}")
+    } else {
+        format!("row-{index}")
+    };
     let line = marker(index, row, depth, grouped, cx, send, app);
     let edit = Event::StartEdit(row.clone());
     let text = div()
@@ -560,7 +780,7 @@ fn entry(
 }
 
 fn marker<F: Fn(&ClickEvent, &mut gpui::Window, &mut App) + 'static>(
-    index: usize,
+    index: &str,
     row: &Row,
     depth: u8,
     grouped: bool,
