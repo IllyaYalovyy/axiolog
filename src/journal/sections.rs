@@ -5,7 +5,7 @@ use anyhow::{Result, ensure};
 use chrono::{NaiveDate, NaiveTime};
 use std::{collections::BTreeMap, fmt::Write as _, sync::Arc};
 
-use super::{Row, date_in, task};
+use super::{CodeBlock, Row, date_in, task};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Section {
@@ -24,9 +24,9 @@ pub enum Part {
         day: NaiveDate,
         anchor: String,
     },
-    Heading(String),
+    Heading(usize, String),
     Bullet(usize, String),
-    Code(String),
+    Code(CodeBlock),
     Task(Row),
 }
 
@@ -164,6 +164,7 @@ struct Line<'a> {
     offset: usize,
     text: &'a str,
     literal: bool,
+    closed: bool,
 }
 
 pub(super) fn parse(day: NaiveDate, source: &str, revision: u64) -> BTreeMap<usize, Row> {
@@ -183,6 +184,7 @@ pub(super) fn parse(day: NaiveDate, source: &str, revision: u64) -> BTreeMap<usi
             offset,
             text,
             literal,
+            closed: literal && fence.0.is_none(),
         });
         offset += raw.len();
     }
@@ -299,9 +301,7 @@ fn parts(
     let mut code = String::new();
     for line in lines {
         let text = line.text;
-        if !line.literal && !code.is_empty() {
-            parts.push(Part::Code(std::mem::take(&mut code)));
-        }
+
         let hashes = text.len() - text.trim_start_matches('#').len();
         let heading = (3..=6).contains(&hashes) && text[hashes..].starts_with(' ');
         let bullet = !line.literal && text.trim_start().starts_with("- ");
@@ -313,6 +313,12 @@ fn parts(
                 code.push('\n');
             }
             code.push_str(text);
+            if line.closed {
+                parts.push(Part::Code(CodeBlock::parse(
+                    std::mem::take(&mut code),
+                    true,
+                )));
+            }
         } else if heading {
             let name = text[hashes..].trim();
             while headings.last().is_some_and(|(n, _)| *n >= hashes) {
@@ -325,7 +331,7 @@ fn parts(
                 .collect::<Vec<_>>()
                 .join(" › ");
             outline.0.clear();
-            parts.push(Part::Heading(name.to_owned()));
+            parts.push(Part::Heading(hashes, name.to_owned()));
         } else if let Some(row) = outline.bullet(day, revision, line, &context) {
             if row.done.is_some() {
                 rows.insert(line.number, row.clone());
@@ -351,7 +357,7 @@ fn parts(
         parts.push(Part::paragraph(paragraph));
     }
     if !code.is_empty() {
-        parts.push(Part::Code(code));
+        parts.push(Part::Code(CodeBlock::parse(code, false)));
     }
     parts
 }

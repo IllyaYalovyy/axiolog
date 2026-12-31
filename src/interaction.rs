@@ -291,3 +291,42 @@ fn switching_views_does_not_turn_a_section_draft_into_a_task(cx: &mut TestAppCon
     });
     assert!(ui.snapshot().find("doc.check-0").is_none());
 }
+
+#[gpui::test]
+fn dated_tasks_fit_on_compact_lines(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ui = launch(cx, dir.path());
+    ui.wait(|s| s.find("doc.entry").is_some_and(|n| n.focused));
+    ui.enter("### Actions\n- [ ] **First** due:: 2027-01-01\n- [ ] Second");
+    ui.wait(|s| s.find("doc.check-0-1").is_some());
+    let snapshot = ui.snapshot();
+    let y = |id| snapshot.find(id).unwrap().visible.unwrap().center().1;
+    assert!(y("doc.check-0-1") - y("doc.check-0") <= 30.);
+    ui.click("doc.task-0");
+    assert_eq!(
+        ui.snapshot().find("doc.entry").unwrap().value.as_deref(),
+        Some("[ ] **First** due:: 2027-01-01")
+    );
+}
+
+#[gpui::test]
+fn saved_links_open_without_starting_an_edit(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ui = launch(cx, dir.path());
+    ui.wait(|s| s.find("doc.entry").is_some_and(|n| n.focused));
+    ui.enter("[Specification](https://example.org/spec)\n\nhttps://example.org/api");
+    ui.wait(|s| s.find("doc.row-0").is_some());
+    let snapshot = ui.snapshot();
+    let title = snapshot.find("doc.row-0").unwrap().visible.unwrap();
+    for (dy, url) in [
+        (12., "https://example.org/spec"),
+        (39., "https://example.org/api"),
+    ] {
+        VisualTestContext::from_window(ui.window, &ui.cx).simulate_click(
+            point(px(title.x + 25.), px(title.y + title.height + dy)),
+            Modifiers::default(),
+        );
+        assert_eq!(ui.cx.opened_url().as_deref(), Some(url));
+        assert!(ui.snapshot().find("doc.cancel").is_none());
+    }
+}

@@ -12,10 +12,12 @@ chrono = "=0.4.45"
 gpui = { package = "gpui-kit", version = "=0.13.0", features = ["tree-sitter-markdown"] }
 retrowork-platform = { git = "https://github.com/IllyaYalovyy/RetroWork.git", rev = "504c3e8dca1cef00aee44c151805decd60ef9550" }
 retrowork-workbench = { git = "https://github.com/IllyaYalovyy/RetroWork.git", rev = "504c3e8dca1cef00aee44c151805decd60ef9550" }
+mermaid-rs-renderer = { version = "=0.3.1", default-features = false }
 rusqlite = { version = "=0.41.1", features = ["bundled", "fallible_uint"] }
 semver = "=1.0.28"
 serde_json = "=1.0.154"
 tempfile = "=3.27.0"
+two-face = { version = "=0.4.5", default-features = false, features = ["syntect-fancy"] }
 
 [dev-dependencies]
 futures = "=0.3.34"

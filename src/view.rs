@@ -1,5 +1,6 @@
 //! Native workbench document. Only the input controls retain toolkit state.
 
+mod markdown;
 use axiolog::{Filter, Part, Row, Section};
 use chrono::Local;
 use gpui::base::StyledExt as _;
@@ -16,6 +17,7 @@ use gpui::{
     div, list,
     prelude::FluentBuilder as _,
 };
+use markdown::rich;
 use retrowork_workbench::{
     px,
     semantics::{Control, Role},
@@ -45,7 +47,7 @@ impl Fields {
     fn new(cx: &mut View<'_>, document: u64) -> Self {
         let draft = cx.app.new(|app| {
             TextareaState::new(cx.window, app)
-                .auto_grow(2, 9)
+                .auto_grow(1, 9)
                 .placeholder("Write a thought…")
         });
         let search = cx
@@ -261,8 +263,8 @@ impl ViewRenderer for JournalView {
                             .min_w_0()
                             .flex()
                             .flex_col()
-                            .px_6()
-                            .pt_5()
+                            .px_5()
+                            .pt_3()
                             .child(composer(model, fields, cx))
                             .child(stream(model, fields, cx)),
                     ),
@@ -397,14 +399,14 @@ fn composer(model: &Model, fields: &Fields, cx: &View<'_>) -> AnyElement {
     div()
         .flex()
         .flex_col()
-        .gap_2()
-        .pb_3()
+        .gap_1()
+        .pb_2()
         .child(
             div()
                 .flex()
                 .items_center()
                 .justify_between()
-                .mb_2()
+                .mb_1()
                 .child(
                     div()
                         .font_semibold()
@@ -539,7 +541,7 @@ fn stream(model: &Model, fields: &mut Fields, cx: &View<'_>) -> AnyElement {
                         .flex()
                         .items_center()
                         .gap_3()
-                        .py_3()
+                        .py_1()
                         .text_color(theme.muted_foreground)
                         .child(
                             div()
@@ -600,18 +602,17 @@ fn task_key(index: usize, number: usize) -> String {
     }
 }
 
-fn section_view(
+fn section_header(
     row: &Row,
     section: &Section,
     index: usize,
     observer: &Observer,
     sink: &std::rc::Rc<EventSink<Event>>,
     app: &App,
-) -> AnyElement {
-    let theme = app.theme();
+) -> gpui::Div {
     let id = format!("row-{index}");
     let edit = std::rc::Rc::new(Event::StartEdit(row.clone()));
-    let edit_heading = edit.clone();
+
     let resume = Event::Continue(row.clone());
     let target = sink.clone();
     let heading = div()
@@ -626,7 +627,7 @@ fn section_view(
         .py_1()
         .child(
             div()
-                .text_color(theme.muted_foreground)
+                .text_color(app.theme().muted_foreground)
                 .text_size(px(13.))
                 .child(section.time.clone()),
         )
@@ -634,20 +635,19 @@ fn section_view(
             div()
                 .text_size(px(17.))
                 .font_semibold()
-                .child(section.heading.clone()),
+                .child(rich(format!("title-{index}"), &section.heading)),
         )
         .child(observer.observe(Control::new(id, Role::Row, row.title()).value(row.text.clone())))
         .on_click(move |_, window, app| {
-            target.send_from(window, app, |_| Some((*edit_heading).clone()));
+            target.send_from(window, app, |_| Some((*edit).clone()));
         });
     let id = format!("continue-{index}");
-    let mut content = div()
+    div()
         .flex()
         .flex_col()
-        .gap_1()
-        .py_3()
+        .py_2()
         .border_b_1()
-        .border_color(theme.border)
+        .border_color(app.theme().border)
         .child(
             div()
                 .flex()
@@ -655,14 +655,28 @@ fn section_view(
                 .gap_2()
                 .child(heading)
                 .child(section_action(id, "Continue", resume, observer, sink)),
-        );
+        )
+}
+
+fn section_view(
+    row: &Row,
+    section: &Section,
+    index: usize,
+    observer: &Observer,
+    sink: &std::rc::Rc<EventSink<Event>>,
+    app: &App,
+) -> AnyElement {
+    let theme = app.theme();
+    let edit = std::rc::Rc::new(Event::StartEdit(row.clone()));
+    let mut content = section_header(row, section, index, observer, sink, app);
     let mut task_number = 0;
     for (i, part) in section.parts.iter().enumerate() {
         let target = sink.clone();
         let edit = edit.clone();
+        let key = format!("md-{index}-{i}");
         let body = div()
             .id(SharedString::from(format!("part-{index}-{i}")))
-            .py_1()
+            .py(px(2.))
             .rounded_sm()
             .text_size(px(15.))
             .cursor_pointer()
@@ -681,19 +695,30 @@ fn section_view(
                 )));
                 continue;
             }
-            Part::Heading(text) => body.mt_1().font_semibold().child(text.clone()),
-            Part::Prose(text) => body.child(text.clone()),
+            Part::Heading(level, text) => body
+                .mt_1()
+                .ml(px(match level {
+                    3 => 0.,
+                    4 => 10.,
+                    _ => 20.,
+                }))
+                .border_l_2()
+                .border_color(theme.link)
+                .pl_2()
+                .text_size(px(match level {
+                    3 => 17.,
+                    4 => 15.,
+                    _ => 14.,
+                }))
+                .font_bold()
+                .child(rich(key, text)),
+            Part::Prose(text) => body.child(rich(key, text)),
             Part::Bullet(depth, text) => body
                 .pl(px(
                     16. * f32::from(u8::try_from((*depth).min(8)).unwrap_or(8))
                 ))
-                .child(format!("•  {text}")),
-            Part::Code(text) => body
-                .bg(theme.muted)
-                .px_2()
-                .text_size(px(13.))
-                .font_family("monospace")
-                .child(text.clone()),
+                .child(rich(key, &format!("•  {text}"))),
+            Part::Code(block) => body.child(markdown::code(&key, block, app)),
             Part::Task(task) => {
                 let key = task_key(index, task_number);
                 content = content.child(entry(task, &key, true, observer, sink, app));
@@ -736,8 +761,8 @@ fn entry(
         .relative()
         .flex_1()
         .min_w_0()
-        .py_1()
-        .px_2()
+        .py(px(1.))
+        .px_1()
         .rounded_md()
         .cursor_pointer()
         .hover(|s| s.bg(theme.muted))
@@ -755,12 +780,12 @@ fn entry(
                 .when(checked, |s| {
                     s.line_through().text_color(theme.muted_foreground)
                 })
-                .child(display_title(row)),
+                .child(rich(format!("title-task-{index}"), &display_title(row))),
         )
-        .when(task, |s| s.children(dates(row, app)))
         .child(cx.observe(Control::new(&id, Role::Row, row.title()).value(row.context.clone())))
         .on_click(send(edit));
     line.child(text)
+        .when(task, |s| s.children(dates(row, app)))
         .when(!grouped, |s| {
             let day = format!("day-{index}");
             s.child(
@@ -795,8 +820,7 @@ fn marker<F: Fn(&ClickEvent, &mut gpui::Window, &mut App) + 'static>(
         .flex()
         .items_start()
         .gap_2()
-        .when(grouped, |s| s.pl(px(f32::from(depth) * 18.)))
-        .py_1();
+        .when(grouped, |s| s.pl(px(f32::from(depth) * 18.)));
     if task {
         let check = format!("check-{index}");
         let toggle = Event::Check(row.clone());

@@ -159,3 +159,39 @@ fn an_unfinished_code_example_cannot_swallow_new_notes() -> anyhow::Result<()> {
     assert_eq!(tasks[0].context, "New note › Actions");
     Ok(())
 }
+
+#[test]
+fn retains_subsection_depth_for_the_feed() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let day = NaiveDate::from_ymd_opt(2026, 4, 1).unwrap();
+    let mut book = Journal::open(dir.path())?;
+    book.append(
+        day,
+        "## Review\n### Notes\n#### Details\n- [ ] Send **plan**",
+    )?;
+    let row = &book.rows(Filter::Journal, "", day)?[0];
+    let parts = &row.section.as_ref().unwrap().parts;
+    assert!(matches!(parts[0], axiolog::Part::Heading(3, _)));
+    assert!(matches!(parts[1], axiolog::Part::Heading(4, _)));
+    Ok(())
+}
+
+#[test]
+fn diagrams_are_local_previews_and_fences_are_independent() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let day = NaiveDate::from_ymd_opt(2026, 4, 1).unwrap();
+    let mut book = Journal::open(dir.path())?;
+    let text = "```rust\nfn main() {}\n```\n```mermaid\nflowchart LR\n A[Write] --> B[Index]\n```\n~~~mermaid\nsequenceDiagram\n UI->>Store: Read\n~~~";
+    book.append(day, text)?;
+    let row = &book.rows(Filter::Journal, "", day)?[0];
+    assert_eq!(row.text, text);
+    let parts = &row.section.as_ref().unwrap().parts;
+    assert_eq!(parts.len(), 3);
+    for part in &parts[1..] {
+        let axiolog::Part::Code(block) = part else {
+            panic!()
+        };
+        assert!(block.diagram.as_ref().unwrap().contains("<svg"));
+    }
+    Ok(())
+}
