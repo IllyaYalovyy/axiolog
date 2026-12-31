@@ -465,3 +465,44 @@ fn markdown_editor_indents_and_outdents(cx: &mut TestAppContext) {
     ui.cx.simulate_keystrokes(ui.window, "shift-tab");
     assert_eq!(value(&mut ui), "### Notes\n  - Child\n");
 }
+
+#[gpui::test]
+fn search_tag_pages_describe_a_value_and_filter_statements(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir(dir.path().join("journal")).unwrap();
+    let mut data = String::new();
+    for i in 0..120 {
+        writeln!(data, "- Note #team=t{i:03}").unwrap();
+    }
+    data.push_str(
+        "## 11:30 — Planning\n#team=t119 #cloud=aws\nFact: Two regions\nDecision: Use both\n",
+    );
+    fs::write(dir.path().join("journal/2026-04-01.md"), data).unwrap();
+    let mut ui = launch(cx, dir.path());
+    ui.wait(|s| s.find("doc.entry").is_some());
+    ui.click("doc.knowledge");
+    ui.wait(|s| s.find("doc.tags-next").is_some());
+    assert!(ui.snapshot().find("doc.topic-team=t085").is_none());
+    ui.click("doc.tags-next");
+    ui.wait(|s| s.find("doc.tags-prev").is_some());
+    ui.click("doc.tag-search");
+    ui.cx.simulate_input(ui.window, "t119");
+    ui.wait(|s| s.find("doc.topic-team=t119").is_some());
+    ui.click("doc.topic-team=t119");
+    ui.wait(|s| s.find("doc.describe").is_some());
+    ui.click("doc.describe");
+    ui.enter("Database team");
+    ui.wait(|s| s.find("doc.edit-profile").is_some());
+    ui.click("doc.facts");
+    ui.wait(|s| s.find("doc.fact-0").is_some());
+    ui.click("doc.decisions-only");
+    ui.wait(|s| {
+        s.find("doc.fact-0")
+            .is_some_and(|n| n.value.as_deref() == Some("Decision: Use both"))
+    });
+    ui.click("doc.facts-only");
+    ui.wait(|s| {
+        s.find("doc.fact-0")
+            .is_some_and(|n| n.value.as_deref() == Some("Fact: Two regions"))
+    });
+}

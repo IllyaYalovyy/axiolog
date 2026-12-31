@@ -36,7 +36,8 @@ struct Fields {
     draft: Entity<EditorState>,
     multiline: bool,
     search: Entity<InputState>,
-    _subscriptions: [Subscription; 2],
+    tags: Entity<InputState>,
+    _subscriptions: [Subscription; 3],
     focus: u64,
     document: u64,
     list: ListState,
@@ -86,6 +87,23 @@ impl Fields {
                 _ => {}
             },
         );
+        let tags = cx
+            .app
+            .new(|app| InputState::new(cx.window, app).placeholder("Find a tag…"));
+        let update = cx.sink("tag-search");
+        let lookup = cx.window.subscribe(
+            &tags,
+            cx.app,
+            move |input, event: &InputEvent, window, app| {
+                if matches!(event, InputEvent::Change) {
+                    update.send(
+                        Event::TagSearch(input.read(app).value().to_string()),
+                        window,
+                        app,
+                    );
+                }
+            },
+        );
         let update = cx.sink("query");
         let find = cx.window.subscribe(
             &search,
@@ -104,7 +122,8 @@ impl Fields {
             draft,
             multiline: true,
             search,
-            _subscriptions: [edit, find],
+            tags,
+            _subscriptions: [edit, find, lookup],
             focus: 0,
             document,
             list: ListState::new(0, ListAlignment::Top, px(120.)),
@@ -196,7 +215,7 @@ fn field(cx: &View<'_>, input: &Entity<InputState>, id: &str, label: &str) -> An
         .is_focused(cx.window);
     let value = input.read(cx.app).value();
     let control = Input::new(input);
-    let control = if id == "query" {
+    let control = if matches!(id, "query" | "tag-search") {
         control
             .prefix(Icon::new(IconName::Search).small())
             .cleanable(true)
@@ -286,7 +305,7 @@ impl ViewRenderer for JournalView {
                                     && model.draft.is_empty()
                                     && model.editing.is_none()
                                 {
-                                    knowledge::header(model, cx)
+                                    knowledge::header(model, &fields.tags, cx)
                                 } else {
                                     composer(model, fields, cx)
                                 },
@@ -373,7 +392,7 @@ fn navigation(model: &Model, cx: &View<'_>) -> AnyElement {
 
 fn capture_hint(model: &Model) -> &'static str {
     if model.section_mode() {
-        return "Enter for a new line · Ctrl+Enter to save";
+        return "Tab / Shift+Tab to indent · Ctrl+Enter to save";
     }
     if model.editing.is_some() {
         return "Enter to save";
@@ -407,9 +426,12 @@ fn edit_header(edit: &Edit, model: &Model, cx: &View<'_>) -> AnyElement {
 fn view_title(filter: Filter) -> &'static str {
     match filter {
         Filter::Journal => "Journal",
-        Filter::Knowledge | Filter::Mentions | Filter::Facts | Filter::RelatedTasks => {
-            "Knowledge base"
-        }
+        Filter::Knowledge
+        | Filter::Mentions
+        | Filter::Facts
+        | Filter::FactsOnly
+        | Filter::Decisions
+        | Filter::RelatedTasks => "Knowledge base",
         Filter::Open => "Open tasks",
         Filter::Today => "Today",
         Filter::Upcoming => "Upcoming",
@@ -423,10 +445,10 @@ fn panel_button(cx: &View<'_>, model: &Model, panel: Panel, id: &str, label: &st
     button(cx, id, label, Event::Panel(panel), model.panel == panel)
 }
 
-fn panel_content(cx: &View<'_>, model: &Model) -> Option<AnyElement> {
+fn panel_content(cx: &View<'_>, model: &Model, fields: &Fields) -> Option<AnyElement> {
     match model.panel {
         Panel::Closed => None,
-        Panel::Tags => Some(knowledge::topics(model, cx, true)),
+        Panel::Tags => Some(knowledge::topics(model, &fields.tags, cx, true)),
         Panel::Insert => {
             let mut menu = div().flex().flex_wrap().gap_1().child(button(
                 cx,
@@ -563,7 +585,7 @@ fn composer(model: &Model, fields: &Fields, cx: &View<'_>) -> AnyElement {
                         }),
                 ),
         )
-        .children(panel_content(cx, model))
+        .children(panel_content(cx, model, fields))
         .when_some(model.error.as_ref(), |s, e| {
             s.child(div().text_color(theme.danger).child(e.clone()))
         })
@@ -592,7 +614,10 @@ fn stream(model: &Model, fields: &mut Fields, cx: &View<'_>) -> AnyElement {
             "Loading journal…"
         } else if model.filter == Filter::Mentions {
             "No additional mentions found. Select a tag to look for matching text."
-        } else if model.filter == Filter::Facts {
+        } else if matches!(
+            model.filter,
+            Filter::Facts | Filter::FactsOnly | Filter::Decisions
+        ) {
             "No facts or decisions in these records."
         } else if model.filter == Filter::Knowledge && model.query.is_empty() {
             "Write a journal entry to start your knowledge base."
@@ -651,13 +676,18 @@ fn stream(model: &Model, fields: &mut Fields, cx: &View<'_>) -> AnyElement {
                     &sink,
                 )))
             })
-            .child(if filter == Filter::Facts {
-                knowledge::fact(row, index, &observer, &sink, app)
-            } else if let Some(section) = &row.section {
-                section_view(row, section, index, &observer, &sink, app)
-            } else {
-                entry(row, &index.to_string(), grouped, &observer, &sink, app)
-            })
+            .child(
+                if matches!(
+                    filter,
+                    Filter::Facts | Filter::FactsOnly | Filter::Decisions
+                ) {
+                    knowledge::fact(row, index, &observer, &sink, app)
+                } else if let Some(section) = &row.section {
+                    section_view(row, section, index, &observer, &sink, app)
+                } else {
+                    entry(row, &index.to_string(), grouped, &observer, &sink, app)
+                },
+            )
             .into_any_element()
     })
     .flex_1()

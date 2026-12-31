@@ -10,13 +10,63 @@ pub struct Topic {
     pub tasks: usize,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Profile {
+    pub row: Row,
+    pub description: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Fact,
+    Decision,
+}
+
+impl Kind {
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Fact => "Fact",
+            Self::Decision => "Decision",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Statement {
+    pub kind: Kind,
+    pub text: String,
+}
+
 fn tag_char(ch: char) -> bool {
-    ch.is_alphanumeric() || matches!(ch, '_' | '-' | '/')
+    ch.is_alphanumeric() || matches!(ch, '_' | '-' | '/' | '=')
 }
 
 fn name(text: &str) -> Option<String> {
     let tag = text.strip_prefix('#')?.trim_end_matches('/');
-    (tag.starts_with(char::is_alphabetic) && tag.chars().all(tag_char)).then(|| tag.to_lowercase())
+    if !tag.starts_with(char::is_alphabetic)
+        || !tag.chars().all(tag_char)
+        || tag.matches('=').count() > 1
+        || tag.split(['/', '=']).any(str::is_empty)
+    {
+        return None;
+    }
+    Some(tag.to_lowercase())
+}
+
+pub(super) fn ancestors(labels: &[String]) -> BTreeSet<&str> {
+    let mut result = BTreeSet::new();
+    for label in labels {
+        result.insert(label.as_str());
+        for (i, _) in label.match_indices(['/', '=']) {
+            result.insert(&label[..i]);
+        }
+    }
+    result
+}
+
+pub(super) fn profile_name(row: &Row) -> Option<String> {
+    name(row.section.as_ref()?.heading.strip_prefix("Tag: ")?.trim())
 }
 
 /// Extract labels from prose, excluding inline code and URL fragments.
@@ -52,6 +102,12 @@ pub fn tags(text: &str) -> Vec<String> {
     out.into_iter().collect()
 }
 
+/// Label filters, including unprefixed key=value shorthand in searches.
+#[must_use]
+pub fn search_tags(input: &str) -> Vec<String> {
+    query(input).1
+}
+
 pub(super) fn query(input: &str) -> (String, Vec<String>, bool) {
     let mut labels = Vec::new();
     let mut words = Vec::new();
@@ -59,8 +115,10 @@ pub(super) fn query(input: &str) -> (String, Vec<String>, bool) {
     for word in input.split_whitespace() {
         if word == "tag:none" {
             untagged = true;
-        } else if let Some(tag) = name(word.strip_prefix("tag:").unwrap_or(word)) {
-            labels.push(tag);
+        } else if let Some(tag) = filter_name(word) {
+            if !labels.contains(&tag) {
+                labels.push(tag);
+            }
         } else {
             words.push(word);
         }
@@ -68,21 +126,54 @@ pub(super) fn query(input: &str) -> (String, Vec<String>, bool) {
     (words.join(" "), labels, untagged)
 }
 
-fn statement(line: &str) -> bool {
-    line.split_once(':').is_some_and(|(kind, rest)| {
-        matches!(
-            kind.trim_matches(['*', '_', ' '])
-                .to_ascii_lowercase()
-                .as_str(),
-            "fact" | "decision"
-        ) && !rest.trim_matches(['*', '_', ' ']).is_empty()
+pub(super) fn filter_name(word: &str) -> Option<String> {
+    let word = word.strip_prefix("tag:").unwrap_or(word);
+    if !word.starts_with('#') && word.contains('=') {
+        name(&format!("#{word}"))
+    } else {
+        name(word)
+    }
+}
+
+/// An explicit prefix wins over the surrounding subsection.
+fn statement(line: &str, default: Option<Kind>) -> Option<Statement> {
+    let mut text = line.trim();
+    let mut kind = default;
+    if let Some((prefix, rest)) = text.split_once(':') {
+        let label = prefix.trim_matches(['*', '_', ' ']).to_ascii_lowercase();
+        if matches!(label.as_str(), "fact" | "decision") {
+            kind = Some(if label == "fact" {
+                Kind::Fact
+            } else {
+                Kind::Decision
+            });
+            let marker = prefix.len() - prefix.trim_start_matches(['*', '_']).len();
+            text = rest.strip_prefix(&prefix[..marker]).unwrap_or(rest).trim();
+        }
+    }
+    if text.split_whitespace().all(|s| name(s).is_some()) {
+        return None;
+    }
+    Some(Statement {
+        kind: kind?,
+        text: text.into(),
     })
 }
 
 pub(super) fn bullet(row: &mut Row) {
     row.tags = tags(&format!("{} {}", row.context, row.title()));
-    if row.done.is_none() && statement(row.title()) {
-        row.facts.push(row.title().to_owned());
+    if row.done.is_none()
+        && let Some(item) = statement(row.title(), None)
+    {
+        row.facts.push(item);
+    }
+}
+
+fn heading_kind(heading: &str) -> Option<Kind> {
+    match heading.trim().to_ascii_lowercase().as_str() {
+        "fact" | "facts" => Some(Kind::Fact),
+        "decision" | "decisions" => Some(Kind::Decision),
+        _ => None,
     }
 }
 
@@ -90,31 +181,26 @@ pub(super) fn classify(
     title: &str,
     parts: &mut [Part],
     rows: &mut BTreeMap<usize, Row>,
-) -> (Vec<String>, Vec<String>) {
+) -> (Vec<String>, Vec<Statement>) {
     let mut labels = BTreeSet::from_iter(tags(title));
     let mut facts = Vec::new();
-    let mut extract = false;
+    let mut scopes = Vec::new();
+    let section_kind = heading_kind(title);
     for part in parts.iter() {
         match part {
-            Part::Heading(_, text) => {
-                extract = matches!(
-                    text.trim().to_ascii_lowercase().as_str(),
-                    "fact" | "facts" | "decision" | "decisions"
-                );
-            }
-            Part::Prose(text) | Part::Bullet(_, text) => {
-                for line in text.lines() {
-                    if statement(line)
-                        || (extract && !line.split_whitespace().all(|s| name(s).is_some()))
-                    {
-                        facts.push(line.to_owned());
-                    }
+            Part::Heading(level, text) => {
+                labels.extend(tags(text));
+                scopes.retain(|(depth, _)| depth < level);
+                if let Some(kind) = heading_kind(text) {
+                    scopes.push((*level, kind));
                 }
             }
-            _ => continue,
-        }
-        if let Part::Prose(text) | Part::Heading(_, text) | Part::Bullet(_, text) = part {
-            labels.extend(tags(text));
+            Part::Prose(text) | Part::Bullet(_, text) => {
+                labels.extend(tags(text));
+                let kind = scopes.last().map(|(_, kind)| *kind).or(section_kind);
+                facts.extend(text.lines().filter_map(|line| statement(line, kind)));
+            }
+            _ => {}
         }
     }
     for part in parts {

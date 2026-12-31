@@ -209,8 +209,12 @@ fn knowledge_intersects_tags_and_separates_task_scope() -> anyhow::Result<()> {
     let records = book.rows(Filter::Knowledge, both, day)?;
     assert_eq!(records.len(), 1);
     assert_eq!(
-        records[0].facts,
-        ["**Decision:** Adopt SQLite.", "Schema version 3"]
+        records[0]
+            .facts
+            .iter()
+            .map(|s| s.text.as_str())
+            .collect::<Vec<_>>(),
+        ["Adopt SQLite.", "Schema version 3"]
     );
     assert_eq!(book.rows(Filter::Facts, "#project-b sqlite", day)?.len(), 1);
     assert_eq!(book.rows(Filter::Knowledge, "tag:none", day)?.len(), 1);
@@ -223,7 +227,7 @@ fn knowledge_intersects_tags_and_separates_task_scope() -> anyhow::Result<()> {
     let tasks = book.rows(Filter::Open, "#backend/db benchmark", day)?;
     book.toggle(&tasks[0])?;
     assert_eq!(book.rows(Filter::Done, both, day)?.len(), 1);
-    assert_eq!(book.topics()?.len(), 4);
+    assert_eq!(book.topics()?.len(), 5);
     let current = book.rows(Filter::Knowledge, both, day)?;
     book.edit(&current[0], "## Review\n#client-a\n- [ ] Publish")?;
     assert_eq!(book.rows(Filter::Open, both, day)?.len(), 0);
@@ -243,5 +247,103 @@ fn suggests_older_mentions_that_lack_selected_tags() -> anyhow::Result<()> {
     let rows = book.rows(Filter::Mentions, "#client-a #project-b", day)?;
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].title(), "Project B approved by Client A");
+    Ok(())
+}
+
+#[test]
+fn statement_kinds_survive_nested_headings_and_explicit_overrides() -> anyhow::Result<()> {
+    use axiolog::Kind::{Decision, Fact};
+    let dir = tempfile::tempdir()?;
+    let day = NaiveDate::from_ymd_opt(2026, 4, 1).unwrap();
+    let mut book = Journal::open(dir.path())?;
+    book.append(day,"## Review\n### Decisions\n- Choose a backup region\n#### Database\n**Fact:** Two replicas\n- Keep the primary\n- [ ] Recheck\n### Other\nNothing extracted\nFact: \n```\nFact: example\n```")?;
+    let mixed = &book.rows(Filter::Facts, "", day)?[0];
+    assert_eq!(
+        mixed
+            .facts
+            .iter()
+            .map(|s| (s.kind, s.text.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            (Decision, "Choose a backup region"),
+            (Fact, "Two replicas"),
+            (Decision, "Keep the primary")
+        ]
+    );
+    assert_eq!(book.rows(Filter::FactsOnly, "", day)?[0].facts.len(), 1);
+    assert_eq!(book.rows(Filter::Decisions, "", day)?[0].facts.len(), 2);
+    Ok(())
+}
+
+#[test]
+fn dimensions_intersect_and_parent_totals_count_each_row_once() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let day = NaiveDate::from_ymd_opt(2026, 4, 1).unwrap();
+    let mut book = Journal::open(dir.path())?;
+    book.append(day,"## Deploy\n#client=acme #cloud=AWS/ecs #cloud=aws/s3 #location=us\n- [ ] Back up #status=ready")?;
+    book.append(day, "Other #client=acme2 #cloud=azure")?;
+    book.append(day, "x=42 `#client=fake` #broken= #foo=a=b")?;
+    assert_eq!(
+        book.rows(Filter::Knowledge, "client=ACME #cloud=aws location=us", day)?
+            .len(),
+        1
+    );
+    assert_eq!(
+        book.rows(Filter::Open, "client=acme cloud=aws/ecs #status=ready", day)?
+            .len(),
+        1
+    );
+    assert_eq!(
+        book.rows(Filter::Knowledge, "#client #cloud", day)?.len(),
+        2
+    );
+    assert_eq!(book.rows(Filter::Knowledge, "tag:none", day)?.len(), 1);
+    let topics = book.topic_page("cloud", 0, 10)?;
+    let aws = topics.iter().find(|t| t.name == "cloud=aws").unwrap();
+    assert_eq!((aws.records, aws.tasks), (1, 1));
+    let deploy = &book.rows(Filter::Knowledge, "client=acme", day)?[0];
+    book.edit(deploy, "## Deploy\n#client=acme")?;
+    assert_eq!(book.topic_page("aws", 0, 10)?, vec![]);
+    Ok(())
+}
+
+#[test]
+fn large_catalog_is_paged_and_profiles_survive_reopening() -> anyhow::Result<()> {
+    use std::fmt::Write as _;
+    let dir = tempfile::tempdir()?;
+    let day = NaiveDate::from_ymd_opt(2026, 4, 1).unwrap();
+    let mut data = String::new();
+    for i in 0..10_000 {
+        writeln!(data, "- Note #team=t{i:05}").unwrap();
+    }
+    std::fs::create_dir(dir.path().join("journal"))?;
+    std::fs::write(dir.path().join("journal/2026-04-01.md"), data)?;
+    let mut book = Journal::open(dir.path())?;
+    book.append(
+        day.succ_opt().unwrap(),
+        "## Tag: #team=t09999\n\nDatabase maintainers.\n\n### Contacts\nOperations",
+    )?;
+    drop(book);
+    let book = Journal::open(dir.path())?;
+    assert_eq!(book.topic_page("", 9998, 8)?.len(), 3);
+    assert_eq!(book.topic_page("t09999", 0, 8)?[0].name, "team=t09999");
+    assert_eq!(
+        book.profile("team=t09999")?.unwrap().description,
+        "Database maintainers."
+    );
+    Ok(())
+}
+
+#[test]
+fn named_sections_can_define_statement_scope() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let day = NaiveDate::from_ymd_opt(2026, 4, 1).unwrap();
+    let mut book = Journal::open(dir.path())?;
+    book.append(day,"## Decisions\n#team=blue\n\nUse local storage.\n### Facts\n- Two nodes\n### Export\nWrite Markdown.\n- [ ] Implement")?;
+    let decisions = book.rows(Filter::Decisions, "team=blue", day)?;
+    assert_eq!(decisions.len(), 1);
+    assert_eq!(decisions[0].facts.len(), 2);
+    let facts = book.rows(Filter::FactsOnly, "team=blue", day)?;
+    assert_eq!(facts[0].facts[0].text, "Two nodes");
     Ok(())
 }

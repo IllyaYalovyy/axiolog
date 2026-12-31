@@ -1,7 +1,7 @@
 //! Journal and agenda modules share a single file owner and command destination.
 
 use anyhow::{Result, anyhow};
-use axiolog::{Filter, Journal, Row, Topic};
+use axiolog::{Filter, Journal, Profile, Row, Topic, search_tags};
 use chrono::Local;
 use retrowork_platform::{
     ActivationContext, ActivationError, CloseError, CommandContext, CommandError, CommandId,
@@ -21,6 +21,7 @@ use std::{
 
 const JOURNAL: &str = "axiolog.journal";
 const PAGE: usize = 60;
+pub const TAG_PAGE: usize = 8;
 
 pub fn build(path: &Path) -> Result<Platform> {
     let mut platform = Platform::builder()
@@ -220,6 +221,8 @@ pub struct Model {
     pub editing: Option<Edit>,
     pub rows: Rc<Vec<Row>>,
     pub topics: Rc<Vec<Topic>>,
+    pub lookup: (String, usize),
+    pub profile: Option<Rc<Profile>>,
     pub panel: Panel,
     pub selection: Option<std::ops::Range<usize>>,
     pub document: u64,
@@ -264,20 +267,25 @@ impl Model {
     }
 
     fn toggle_topic(&mut self, tag: &str) {
-        let normalized = self.query.replace("tag:#", "#");
-        let mut words: Vec<_> = normalized
+        let mut words = self
+            .query
             .split_whitespace()
-            .filter(|s| *s != "tag:none")
-            .collect();
+            .filter(|word| *word != "tag:none")
+            .map(|word| {
+                search_tags(word)
+                    .first()
+                    .map_or_else(|| word.to_string(), |name| format!("#{name}"))
+            })
+            .collect::<Vec<_>>();
         if tag == "tag:none" {
             if !self.query.split_whitespace().any(|s| s == tag) {
                 words.retain(|s| !s.starts_with('#'));
-                words.push(tag);
+                words.push(tag.into());
             }
-        } else if words.iter().any(|s| s.eq_ignore_ascii_case(tag)) {
-            words.retain(|s| !s.eq_ignore_ascii_case(tag));
+        } else if words.iter().any(|s| s == tag) {
+            words.retain(|s| s != tag);
         } else {
-            words.push(tag);
+            words.push(tag.into());
         }
         self.query = words.join(" ");
         self.browse(if self.filter.knowledge() {
@@ -309,7 +317,7 @@ impl Model {
 
     fn classify(&mut self, row: &Row) {
         if self.begin(row, false) {
-            let names = axiolog::tags(&self.query.replace("tag:#", "#"));
+            let names = search_tags(&self.query);
             if row.section.is_some() {
                 self.draft.push_str("\n\n");
             }
@@ -341,6 +349,10 @@ impl Model {
                     .rfind(placeholder)
                     .map(|i| i..i + placeholder.len());
                 self.panel = Panel::Closed;
+                self.focus = (self.focus.0 + 1, false);
+            }
+            Event::Describe(name) => {
+                self.draft = format!("## Tag: #{name}\n\n");
                 self.focus = (self.focus.0 + 1, false);
             }
             Event::Classify(row) => self.classify(row),
@@ -437,6 +449,9 @@ pub enum Event {
     Panel(Panel),
     Insert(&'static str, &'static str),
     InsertTag(String),
+    TagSearch(String),
+    TagOffset(usize),
+    Describe(String),
     Classify(Row),
     Find,
     Search(String),
@@ -528,6 +543,14 @@ impl Book {
                 m.draft.clone_from(text);
                 return;
             }
+            Event::TagSearch(text) => {
+                m.lookup = (text.clone(), 0);
+                action = Action::Lookup;
+            }
+            Event::TagOffset(offset) => {
+                m.lookup.1 = *offset;
+                action = Action::Lookup;
+            }
             Event::Search(text) => {
                 m.query.clone_from(text);
                 m.top += 1;
@@ -582,6 +605,7 @@ impl Book {
             | Event::Panel(_)
             | Event::Insert(..)
             | Event::InsertTag(_)
+            | Event::Describe(_)
             | Event::Classify(_) => {
                 m.change_draft(event);
                 return;
@@ -606,10 +630,14 @@ impl Book {
     }
 
     fn submit(&self, m: &mut Model, action: Action) {
-        m.generation += 1;
+        let lookup = matches!(action, Action::Lookup);
+        if !lookup {
+            m.generation += 1;
+        }
         let writing = matches!(action, Action::Toggle(_) | Action::Save(..));
         let request = Request {
             generation: m.generation,
+            lookup: m.lookup.clone(),
             filter: m.filter,
             query: m.query.clone(),
             offset: if matches!(action, Action::Extend) {
@@ -631,7 +659,7 @@ impl Book {
             .is_some_and(|tx| tx.try_send(request).is_ok())
         {
             m.saving |= writing;
-            m.pending = true;
+            m.pending |= !lookup;
         } else {
             m.error = Some("Journal worker unavailable. Try Refresh.".to_string());
         }
@@ -659,6 +687,7 @@ fn schedule(text: &mut String, date: chrono::NaiveDate) {
 }
 
 enum Action {
+    Lookup,
     Read,
     Follow(chrono::NaiveDate, String),
     Extend,
@@ -667,6 +696,7 @@ enum Action {
     Save(Option<Edit>, String),
 }
 struct Request {
+    lookup: (String, usize),
     generation: u64,
     filter: Filter,
     query: String,
@@ -675,15 +705,27 @@ struct Request {
     action: Action,
 }
 
+#[derive(Default)]
 struct Results {
+    profile: Option<Profile>,
     rows: Vec<Row>,
     topics: Option<Vec<Topic>>,
 }
 
 impl Request {
+    fn topics(&self, journal: &Journal) -> Result<Vec<Topic>> {
+        journal.topic_page(&self.lookup.0, self.lookup.1, TAG_PAGE + 1)
+    }
+
     fn run(&self, journal: &mut Journal) -> Result<Results> {
         let today = Local::now().date_naive();
         match &self.action {
+            Action::Lookup => {
+                return Ok(Results {
+                    topics: Some(self.topics(journal)?),
+                    ..Results::default()
+                });
+            }
             Action::Read | Action::Extend => {}
             Action::Follow(day, anchor) => {
                 let row = journal.section(*day, anchor).ok_or_else(|| {
@@ -691,7 +733,7 @@ impl Request {
                 })?;
                 return Ok(Results {
                     rows: vec![row.clone()],
-                    topics: None,
+                    ..Results::default()
                 });
             }
             Action::Refresh => journal.refresh()?,
@@ -719,12 +761,35 @@ impl Request {
         {
             None
         } else {
-            Some(journal.topics()?)
+            Some(self.topics(journal)?)
         };
-        Ok(Results { rows, topics })
+        let profile = if self.filter.knowledge()
+            && let [name] = search_tags(&self.query).as_slice()
+        {
+            journal.profile(name)?
+        } else {
+            None
+        };
+        Ok(Results {
+            profile,
+            rows,
+            topics,
+        })
     }
 
     fn finish(self, model: &mut Model, mut result: Result<Results>) {
+        if self.lookup == model.lookup
+            && let Ok(results) = &mut result
+            && let Some(topics) = results.topics.take()
+        {
+            model.topics = Rc::new(topics);
+        }
+        if matches!(self.action, Action::Lookup) {
+            if let Err(err) = result {
+                model.error = Some(err.to_string());
+            }
+            return;
+        }
         if self.generation == model.generation {
             model.pending = false;
         }
@@ -740,13 +805,11 @@ impl Request {
             model.editing = None;
             model.focus = (model.focus.0 + 1, model.filter.knowledge());
         }
-        if let Ok(Results { topics, .. }) = &mut result
-            && let Some(topics) = topics.take()
-        {
-            model.topics = Rc::new(topics);
-        }
         match result {
-            Ok(Results { mut rows, .. }) if self.generation == model.generation => {
+            Ok(Results {
+                mut rows, profile, ..
+            }) if self.generation == model.generation => {
+                model.profile = profile.map(Rc::new);
                 model.next_offset = (rows.len() > self.limit).then_some(self.offset + self.limit);
                 rows.truncate(self.limit);
                 if self.offset == 0 {
