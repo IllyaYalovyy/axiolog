@@ -1,0 +1,28 @@
+[package]
+name = "axiolog"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "GPL-3.0-only"
+publish = false
+
+[dependencies]
+anyhow = "=1.0.105"
+chrono = "=0.4.45"
+gpui = { package = "gpui-kit", version = "=0.13.0", features = ["tree-sitter-markdown"] }
+retrowork-platform = { git = "https://github.com/IllyaYalovyy/RetroWork.git", rev = "504c3e8dca1cef00aee44c151805decd60ef9550" }
+retrowork-workbench = { git = "https://github.com/IllyaYalovyy/RetroWork.git", rev = "504c3e8dca1cef00aee44c151805decd60ef9550" }
+rusqlite = { version = "=0.41.1", features = ["bundled", "fallible_uint"] }
+semver = "=1.0.28"
+serde_json = "=1.0.154"
+tempfile = "=3.27.0"
+
+[dev-dependencies]
+futures = "=0.3.34"
+gpui = { package = "gpui-kit", version = "=0.13.0", features = ["test-support"] }
+
+[profile.dev]
+debug = 0
+
+[lints.clippy]
+pedantic = { level = "deny", priority = -1 }
