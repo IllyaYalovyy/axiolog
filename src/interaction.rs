@@ -330,3 +330,114 @@ fn saved_links_open_without_starting_an_edit(cx: &mut TestAppContext) {
         assert!(ui.snapshot().find("doc.cancel").is_none());
     }
 }
+
+#[gpui::test]
+fn browse_tagged_knowledge_and_complete_a_related_task(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ui = launch(cx, dir.path());
+    ui.wait(|s| s.find("doc.entry").is_some_and(|n| n.focused));
+    ui.enter("## Review\n#project-b #client-a\n\nDecision: Use SQLite\n- [ ] Check schema");
+    ui.wait(|s| s.find("doc.check-0").is_some());
+    ui.enter("Other work #client-a");
+    ui.wait(|s| s.find("doc.row-1").is_some());
+    ui.cx.simulate_keystrokes(ui.window, "ctrl-4");
+    ui.wait(|s| s.find("doc.topic-client-a").is_some());
+    ui.click("doc.topic-client-a");
+    ui.click("doc.topic-project-b");
+    ui.wait(|s| s.find("doc.row-1").is_none() && s.find("doc.check-0").is_some());
+    ui.click("doc.facts");
+    ui.wait(|s| {
+        s.find("doc.fact-0")
+            .is_some_and(|n| n.value.as_deref() == Some("Decision: Use SQLite"))
+    });
+    ui.click("doc.related-tasks");
+    ui.wait(|s| s.find("doc.check-0").is_some());
+    ui.click("doc.check-0");
+    ui.wait(|s| s.find("doc.check-0").is_some_and(|n| n.selected));
+    ui.click("doc.journal");
+    ui.click("doc.tags");
+    ui.click("doc.insert-project-b");
+    ui.enter(" Follow up");
+    ui.wait(|s| {
+        s.find("doc.row-0")
+            .is_some_and(|n| n.label == "#project-b Follow up")
+    });
+}
+
+#[gpui::test]
+fn adjacent_quick_tasks_share_a_compact_feed(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ui = launch(cx, dir.path());
+    ui.wait(|s| s.find("doc.entry").is_some_and(|n| n.focused));
+    ui.enter("- [ ] First");
+    ui.wait(|s| s.find("doc.check-0").is_some());
+    ui.enter("- [ ] Second");
+    ui.wait(|s| s.find("doc.check-1").is_some());
+    let snapshot = ui.snapshot();
+    let y = |id| snapshot.find(id).unwrap().visible.unwrap().center().1;
+    assert!(y("doc.check-1") - y("doc.check-0") <= 32.);
+}
+
+#[gpui::test]
+fn mention_review_tags_the_section_after_a_checklist(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ui = launch(cx, dir.path());
+    ui.wait(|s| s.find("doc.entry").is_some_and(|n| n.focused));
+    ui.enter("Planning #project-b");
+    ui.wait(|s| s.find("doc.row-0").is_some());
+    ui.enter("Project B review\n- [ ] Read");
+    ui.wait(|s| s.find("doc.check-0").is_some());
+    ui.click("doc.knowledge");
+    ui.click("doc.topic-project-b");
+    ui.click("doc.mentions");
+    ui.wait(|s| s.find("doc.classify-0").is_some() && s.find("doc.check-0").is_some());
+    ui.click("doc.classify-0");
+    assert_eq!(
+        ui.snapshot().find("doc.entry").unwrap().value.as_deref(),
+        Some("Project B review\n- [ ] Read\n\n#project-b")
+    );
+    ui.click("doc.save");
+    ui.wait(|s| s.find("doc.records").is_some() && s.find("doc.classify-0").is_none());
+    ui.click("doc.related-tasks");
+    ui.wait(|s| s.find("doc.check-0").is_some());
+}
+
+#[gpui::test]
+fn diagram_and_link_tools_leave_the_source_editable(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ui = launch(cx, dir.path());
+    ui.wait(|s| s.find("doc.entry").is_some_and(|n| n.focused));
+    ui.click("doc.insert");
+    ui.click("doc.diagram");
+    ui.cx
+        .simulate_input(ui.window, "flowchart LR\n  Start --> Finish");
+    ui.snapshot();
+    ui.click("doc.insert");
+    ui.click("doc.link");
+    ui.enter("https://example.org");
+    ui.wait(|s| s.find("doc.row-0").is_some());
+    let snap = ui.snapshot();
+    let source = snap.find("doc.row-0").unwrap().value.as_deref().unwrap();
+    assert_eq!(
+        source,
+        "```mermaid\nflowchart LR\n  Start --> Finish\n```\n\n[Link](https://example.org)"
+    );
+}
+
+#[gpui::test]
+fn copy_code_excludes_the_markdown_fence(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ui = launch(cx, dir.path());
+    ui.wait(|s| s.find("doc.entry").is_some_and(|n| n.focused));
+    ui.enter("```rust\nfn main() {}\n```");
+    ui.wait(|s| s.find("doc.row-0").is_some());
+    ui.click("doc.copy-md-0-0");
+    assert_eq!(
+        ui.cx
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .as_deref(),
+        Some("fn main() {}")
+    );
+    assert!(ui.snapshot().find("doc.cancel").is_none());
+}

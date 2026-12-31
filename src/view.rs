@@ -1,5 +1,6 @@
 //! Native workbench document. Only the input controls retain toolkit state.
 
+mod knowledge;
 mod markdown;
 use axiolog::{Filter, Part, Row, Section};
 use chrono::Local;
@@ -25,7 +26,7 @@ use retrowork_workbench::{
 };
 use std::cell::RefCell;
 
-use crate::app::{Edit, Event, Model, strip_task};
+use crate::app::{Edit, Event, Model, Panel, strip_task};
 type View<'a> = ViewContext<'a, Event>;
 
 #[derive(Default)]
@@ -116,7 +117,7 @@ impl Fields {
             self.draft.update(cx.app, |field, app| {
                 field.set_value(model.draft.clone(), cx.window, app);
                 let end = model.draft.len();
-                field.set_selected_range(end..end, app);
+                field.set_selected_range(model.selection.clone().unwrap_or(end..end), app);
             });
         }
         if self.focus != model.focus.0 && self.search.read(cx.app).value().as_ref() != model.query {
@@ -203,9 +204,7 @@ fn field(cx: &View<'_>, input: &Entity<InputState>, id: &str, label: &str) -> An
 impl ViewRenderer for JournalView {
     type Model = Model;
     fn controls(&self) -> &'static [&'static str] {
-        &[
-            "journal", "open", "today", "entry", "save", "query", "refresh",
-        ]
+        &["journal", "knowledge", "open", "today", "query", "refresh"]
     }
     fn render(&self, model: &Model, cx: &mut View<'_>) -> AnyElement {
         let mut fields = self.0.borrow_mut();
@@ -265,7 +264,16 @@ impl ViewRenderer for JournalView {
                             .flex_col()
                             .px_5()
                             .pt_3()
-                            .child(composer(model, fields, cx))
+                            .child(
+                                if model.filter.knowledge()
+                                    && model.draft.is_empty()
+                                    && model.editing.is_none()
+                                {
+                                    knowledge::header(model, cx)
+                                } else {
+                                    composer(model, fields, cx)
+                                },
+                            )
                             .child(stream(model, fields, cx)),
                     ),
             )
@@ -277,6 +285,12 @@ fn navigation(model: &Model, cx: &View<'_>) -> AnyElement {
     let theme = cx.app.theme();
     let filters = [
         ("journal", "Journal", Filter::Journal, IconName::BookOpen),
+        (
+            "knowledge",
+            "Knowledge base",
+            Filter::Knowledge,
+            IconName::Library,
+        ),
         ("open", "All open", Filter::Open, IconName::ListChecks),
         ("today", "Today", Filter::Today, IconName::CalendarCheck),
         (
@@ -289,7 +303,7 @@ fn navigation(model: &Model, cx: &View<'_>) -> AnyElement {
         ("done", "Completed", Filter::Done, IconName::CircleCheck),
     ];
     let mut rail = div()
-        .w(px(178.))
+        .w(px(192.))
         .flex_shrink_0()
         .flex()
         .flex_col()
@@ -311,7 +325,8 @@ fn navigation(model: &Model, cx: &View<'_>) -> AnyElement {
                     .child("TASKS"),
             );
         }
-        let selected = model.filter == filter;
+        let selected =
+            model.filter == filter || (filter == Filter::Knowledge && model.filter.knowledge());
         rail = rail.child(
             div()
                 .id(id)
@@ -375,6 +390,9 @@ fn edit_header(edit: &Edit, model: &Model, cx: &View<'_>) -> AnyElement {
 fn view_title(filter: Filter) -> &'static str {
     match filter {
         Filter::Journal => "Journal",
+        Filter::Knowledge | Filter::Mentions | Filter::Facts | Filter::RelatedTasks => {
+            "Knowledge base"
+        }
         Filter::Open => "Open tasks",
         Filter::Today => "Today",
         Filter::Upcoming => "Upcoming",
@@ -384,10 +402,51 @@ fn view_title(filter: Filter) -> &'static str {
     }
 }
 
-fn composer(model: &Model, fields: &Fields, cx: &View<'_>) -> AnyElement {
-    let theme = cx.app.theme();
-    let task = strip_task(&model.draft).is_some() && !model.draft.contains('\n');
-    let title = if model.saving {
+fn panel_button(cx: &View<'_>, model: &Model, panel: Panel, id: &str, label: &str) -> AnyElement {
+    button(cx, id, label, Event::Panel(panel), model.panel == panel)
+}
+
+fn panel_content(cx: &View<'_>, model: &Model) -> Option<AnyElement> {
+    match model.panel {
+        Panel::Closed => None,
+        Panel::Tags => Some(knowledge::topics(model, cx, true)),
+        Panel::Insert => {
+            let mut menu = div().flex().flex_wrap().gap_1().child(button(
+                cx,
+                "link",
+                "Link",
+                Event::Insert("[Link](https://)", "https://"),
+                false,
+            ));
+            if model.section_mode() {
+                for (id, label, text, placeholder) in [
+                    ("subheading", "Subheading", "### Title", "Title"),
+                    ("code", "Code", "```rust\n// code\n```", "// code"),
+                    (
+                        "diagram",
+                        "Diagram",
+                        "```mermaid\nflowchart LR\n    A --> B\n```",
+                        "flowchart LR\n    A --> B",
+                    ),
+                    ("fact", "Fact", "Fact: ", ""),
+                    ("decision", "Decision", "Decision: ", ""),
+                ] {
+                    menu = menu.child(button(
+                        cx,
+                        id,
+                        label,
+                        Event::Insert(text, placeholder),
+                        false,
+                    ));
+                }
+            }
+            Some(menu.into_any_element())
+        }
+    }
+}
+
+fn save_label(model: &Model) -> &'static str {
+    if model.saving {
         "Saving…"
     } else if model.editing.is_some() {
         "Save"
@@ -395,7 +454,12 @@ fn composer(model: &Model, fields: &Fields, cx: &View<'_>) -> AnyElement {
         "Save section"
     } else {
         "Add"
-    };
+    }
+}
+
+fn composer(model: &Model, fields: &Fields, cx: &View<'_>) -> AnyElement {
+    let theme = cx.app.theme();
+    let task = strip_task(&model.draft).is_some() && !model.draft.contains('\n');
     div()
         .flex()
         .flex_col()
@@ -428,7 +492,7 @@ fn composer(model: &Model, fields: &Fields, cx: &View<'_>) -> AnyElement {
                 .items_center()
                 .gap_2()
                 .child(draft_field(cx, &fields.draft))
-                .child(button(cx, "save", title, Event::Save, true)),
+                .child(button(cx, "save", save_label(model), Event::Save, true)),
         )
         .child(
             div()
@@ -453,6 +517,8 @@ fn composer(model: &Model, fields: &Fields, cx: &View<'_>) -> AnyElement {
                     Event::Convert,
                     task,
                 ))
+                .child(panel_button(cx, model, Panel::Tags, "tags", "Tags"))
+                .child(panel_button(cx, model, Panel::Insert, "insert", "Insert"))
                 .when(task, |s| {
                     s.child(button(cx, "plan-today", "Today", Event::Schedule(0), false))
                         .child(button(
@@ -480,6 +546,7 @@ fn composer(model: &Model, fields: &Fields, cx: &View<'_>) -> AnyElement {
                         }),
                 ),
         )
+        .children(panel_content(cx, model))
         .when_some(model.error.as_ref(), |s, e| {
             s.child(div().text_color(theme.danger).child(e.clone()))
         })
@@ -506,6 +573,12 @@ fn stream(model: &Model, fields: &mut Fields, cx: &View<'_>) -> AnyElement {
     if count == 0 {
         let message = if model.pending {
             "Loading journal…"
+        } else if model.filter == Filter::Mentions {
+            "No additional mentions found. Select a tag to look for matching text."
+        } else if model.filter == Filter::Facts {
+            "No facts or decisions in these records."
+        } else if model.filter == Filter::Knowledge && model.query.is_empty() {
+            "Write a journal entry to start your knowledge base."
         } else if !model.query.is_empty() {
             "No matching entries."
         } else if model.filter == Filter::Journal {
@@ -520,12 +593,13 @@ fn stream(model: &Model, fields: &mut Fields, cx: &View<'_>) -> AnyElement {
             .into_any_element();
     }
     let extend = cx.sink("stream");
-    let more = model.more && !model.pending;
+    let more = model.next_offset.is_some() && !model.pending;
     state.set_scroll_handler(move |scroll, window, app| {
         if more && scroll.visible_range.end + 12 >= count {
             extend.send(Event::Next, window, app);
         }
     });
+    let filter = model.filter;
     let items = model.rows.clone();
     let grouped =
         matches!(model.filter, Filter::Journal | Filter::Day(_)) && model.query.is_empty();
@@ -551,7 +625,18 @@ fn stream(model: &Model, fields: &mut Fields, cx: &View<'_>) -> AnyElement {
                         .child(div().flex_1().h(px(1.)).bg(theme.border)),
                 )
             })
-            .child(if let Some(section) = &row.section {
+            .when(filter == Filter::Mentions, |s| {
+                s.child(div().flex().child(section_action(
+                    format!("classify-{index}"),
+                    "Review tags",
+                    Event::Classify(row.clone()),
+                    &observer,
+                    &sink,
+                )))
+            })
+            .child(if filter == Filter::Facts {
+                knowledge::fact(row, index, &observer, &sink, app)
+            } else if let Some(section) = &row.section {
                 section_view(row, section, index, &observer, &sink, app)
             } else {
                 entry(row, &index.to_string(), grouped, &observer, &sink, app)
@@ -571,10 +656,10 @@ fn section_action(
     sink: &std::rc::Rc<EventSink<Event>>,
 ) -> AnyElement {
     let target = sink.clone();
-    let icon = if matches!(event, Event::Continue(_)) {
-        IconName::CornerDownRight
-    } else {
-        IconName::BookOpen
+    let icon = match event {
+        Event::Continue(_) => IconName::CornerDownRight,
+        Event::Classify(_) => IconName::Tags,
+        _ => IconName::BookOpen,
     };
     div()
         .relative()
@@ -642,6 +727,25 @@ fn section_header(
             target.send_from(window, app, |_| Some((*edit).clone()));
         });
     let id = format!("continue-{index}");
+    if section.heading.is_empty()
+        && let [Part::Task(task)] = section.parts.as_slice()
+    {
+        return div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(heading.flex_none())
+            .child(div().flex_1().min_w_0().child(entry(
+                task,
+                &index.to_string(),
+                true,
+                observer,
+                sink,
+                app,
+            )))
+            .child(section_action(id, "Continue", resume, observer, sink));
+    }
+
     div()
         .flex()
         .flex_col()
@@ -669,6 +773,19 @@ fn section_view(
     let theme = app.theme();
     let edit = std::rc::Rc::new(Event::StartEdit(row.clone()));
     let mut content = section_header(row, section, index, observer, sink, app);
+    if section.heading.is_empty() && matches!(section.parts.as_slice(), [Part::Task(_)]) {
+        return content.into_any_element();
+    }
+    if !row.tags.is_empty() {
+        content = content.child(knowledge::badges(
+            &row.tags,
+            &format!("section-{index}"),
+            false,
+            observer,
+            sink,
+            app,
+        ));
+    }
     let mut task_number = 0;
     for (i, part) in section.parts.iter().enumerate() {
         let target = sink.clone();
@@ -712,13 +829,21 @@ fn section_view(
                 }))
                 .font_bold()
                 .child(rich(key, text)),
+            Part::Prose(text)
+                if text.split_whitespace().all(|word| {
+                    word.strip_prefix('#')
+                        .is_some_and(|tag| row.tags.contains(&tag.to_lowercase()))
+                }) =>
+            {
+                continue;
+            }
             Part::Prose(text) => body.child(rich(key, text)),
             Part::Bullet(depth, text) => body
                 .pl(px(
                     16. * f32::from(u8::try_from((*depth).min(8)).unwrap_or(8))
                 ))
                 .child(rich(key, &format!("•  {text}"))),
-            Part::Code(block) => body.child(markdown::code(&key, block, app)),
+            Part::Code(block) => body.child(markdown::code(&key, block, observer, app)),
             Part::Task(task) => {
                 let key = task_key(index, task_number);
                 content = content.child(entry(task, &key, true, observer, sink, app));
@@ -784,7 +909,15 @@ fn entry(
         )
         .child(cx.observe(Control::new(&id, Role::Row, row.title()).value(row.context.clone())))
         .on_click(send(edit));
+    let labels = if grouped {
+        axiolog::tags(row.title())
+    } else {
+        row.tags.clone()
+    };
     line.child(text)
+        .when(!labels.is_empty(), |s| {
+            s.child(knowledge::badges(&labels, index, task, cx, sink, app))
+        })
         .when(task, |s| s.children(dates(row, app)))
         .when(!grouped, |s| {
             let day = format!("day-{index}");
@@ -858,6 +991,15 @@ fn marker<F: Fn(&ClickEvent, &mut gpui::Window, &mut App) + 'static>(
 
 fn display_title(row: &Row) -> String {
     let mut title = row.title().to_owned();
+    while let Some((before, word)) = title.rsplit_once(' ') {
+        if !word
+            .strip_prefix('#')
+            .is_some_and(|tag| row.tags.contains(&tag.to_lowercase()))
+        {
+            break;
+        }
+        title.truncate(before.len());
+    }
     if row.done.is_some() {
         for (key, date) in [("scheduled", row.scheduled), ("due", row.due)] {
             if let Some(day) = date {

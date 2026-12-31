@@ -9,6 +9,10 @@ use gpui::{
     },
     div, img, px,
 };
+use retrowork_workbench::{
+    semantics::{Control, Role},
+    views::Observer,
+};
 use std::{
     ops::Range,
     sync::{Arc, LazyLock},
@@ -95,7 +99,12 @@ fn web_link(url: &str) -> bool {
     })
 }
 
-pub(super) fn code(id: &str, block: &CodeBlock, app: &App) -> impl IntoElement {
+pub(super) fn code(
+    id: &str,
+    block: &CodeBlock,
+    observer: &Observer,
+    app: &App,
+) -> impl IntoElement {
     let text = block.source.clone();
     let label = match (block.language.as_str(), block.diagram.is_some()) {
         ("", _) => "Code",
@@ -111,14 +120,23 @@ pub(super) fn code(id: &str, block: &CodeBlock, app: &App) -> impl IntoElement {
         .text_color(app.theme().muted_foreground)
         .child(label.to_owned())
         .child(
-            Button::new(SharedString::from(format!("copy-{id}")))
-                .ghost()
-                .small()
-                .label("Copy code")
-                .on_click(move |_: &ClickEvent, _, app| {
-                    app.stop_propagation();
-                    app.write_to_clipboard(ClipboardItem::new_string(text.clone()));
-                }),
+            div()
+                .relative()
+                .child(
+                    Button::new(SharedString::from(format!("copy-{id}")))
+                        .ghost()
+                        .small()
+                        .label("Copy code")
+                        .on_click(move |_: &ClickEvent, _, app| {
+                            app.stop_propagation();
+                            app.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                        }),
+                )
+                .child(observer.observe(Control::new(
+                    format!("copy-{id}"),
+                    Role::Button,
+                    "Copy code",
+                ))),
         );
     let body = if let Some(svg) = &block.diagram {
         let image = Image::from_bytes(ImageFormat::Svg, svg.as_bytes().to_vec());

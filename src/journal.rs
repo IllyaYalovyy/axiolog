@@ -1,6 +1,8 @@
 //! The journal files are authoritative. Row numbers are valid only for the
 //! snapshot that produced them, including when a task appears in another view.
 
+mod knowledge;
+pub use knowledge::{Topic, tags};
 mod code;
 pub use code::CodeBlock;
 mod sections;
@@ -23,6 +25,10 @@ use tempfile::NamedTempFile;
 pub enum Filter {
     #[default]
     Journal,
+    Knowledge,
+    Mentions,
+    Facts,
+    RelatedTasks,
     Open,
     Today,
     Upcoming,
@@ -31,12 +37,24 @@ pub enum Filter {
     Day(NaiveDate),
 }
 
+impl Filter {
+    #[must_use]
+    pub fn knowledge(self) -> bool {
+        matches!(
+            self,
+            Self::Knowledge | Self::Facts | Self::RelatedTasks | Self::Mentions
+        )
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Row {
     pub day: NaiveDate,
     pub line: usize,
     pub depth: usize,
     pub text: String,
+    pub tags: Vec<String>,
+    pub facts: Vec<String>,
     pub section: Option<Arc<Section>>,
     pub context: String,
     pub done: Option<bool>,
@@ -125,9 +143,11 @@ impl Journal {
             _lock: lock,
         };
         journal.index.execute_batch(
-            "CREATE VIRTUAL TABLE search USING fts5(body, context, day UNINDEXED);
+            "PRAGMA foreign_keys = ON; CREATE VIRTUAL TABLE search USING fts5(body, context, day UNINDEXED);
              CREATE TABLE blocks(id INTEGER PRIMARY KEY, day TEXT, line INTEGER,
-                root INTEGER, visible INTEGER, done INTEGER, scheduled TEXT, due TEXT);
+                root INTEGER, visible INTEGER, done INTEGER, scheduled TEXT, due TEXT, facts INTEGER);
+             CREATE TABLE tags(block INTEGER REFERENCES blocks(id) ON DELETE CASCADE, name TEXT, PRIMARY KEY(block,name));
+             CREATE INDEX by_tag ON tags(name,block);
              CREATE INDEX by_day ON blocks(day DESC, root DESC, line);",
         )?;
         journal.refresh()?;
@@ -361,6 +381,23 @@ impl Journal {
         })
     }
 
+    /// Lists tag memberships across the entire journal, including inherited task tags.
+    ///
+    /// # Errors
+    /// Returns SQLite query failures.
+    pub fn topics(&self) -> Result<Vec<Topic>> {
+        let mut stmt = self.index.prepare("SELECT name,sum(visible),count(done) FROM tags JOIN blocks ON blocks.id=tags.block GROUP BY name ORDER BY count(*) DESC,name")?;
+        Ok(stmt
+            .query_map([], |r| {
+                Ok(Topic {
+                    name: r.get(0)?,
+                    records: r.get(1)?,
+                    tasks: r.get(2)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Finds entries by word prefix across section text and task context.
     ///
     /// # Errors
@@ -381,14 +418,31 @@ impl Journal {
         offset: usize,
         limit: usize,
     ) -> Result<Vec<Row>> {
-        let terms = query
+        let (query, labels, untagged) = knowledge::query(query);
+        let mentions = filter == Filter::Mentions;
+        let mut terms = query
             .split(|c: char| !c.is_alphanumeric())
             .filter(|term| !term.is_empty())
             .map(|term| format!("\"{term}\"*"))
             .collect::<Vec<_>>()
             .join(" AND ");
+        if mentions {
+            if labels.is_empty() {
+                return Ok(Vec::new());
+            }
+            for label in &labels {
+                if !terms.is_empty() {
+                    terms.push_str(" AND ");
+                }
+                terms.push('"');
+                terms.push_str(label);
+                terms.push('"');
+            }
+        }
         let predicate = match filter {
-            Filter::Journal => "visible",
+            Filter::Journal | Filter::Knowledge | Filter::Mentions => "visible",
+            Filter::Facts => "visible AND facts > 0",
+            Filter::RelatedTasks => "done IS NOT NULL",
             Filter::Day(_) => "visible AND b.day = ?1",
             Filter::Open => "done = 0",
             Filter::Done => "done = 1",
@@ -406,13 +460,32 @@ impl Journal {
         } else {
             today
         };
+        let mut constraints = String::new();
+        if untagged {
+            constraints.push_str(" AND NOT EXISTS (SELECT 1 FROM tags WHERE block=b.id)");
+        }
+        let day = anchor.to_string();
+        let mut args: Vec<&dyn rusqlite::ToSql> = vec![&day, &terms, &limit, &offset];
+        let mut filters = vec![];
+        for label in &labels {
+            args.push(label);
+            let i = args.len();
+            filters.push(format!(
+                "b.id IN (SELECT block FROM tags WHERE name=?{i} OR name GLOB ?{i} || '/*')"
+            ));
+        }
+        if !filters.is_empty() {
+            constraints.push_str(if mentions { " AND NOT (" } else { " AND (" });
+            constraints.push_str(&filters.join(" AND "));
+            constraints.push(')');
+        }
         let sql = format!(
             "SELECT b.day,line
-            FROM blocks b JOIN search ON search.rowid=b.id WHERE {predicate} {search}
+            FROM blocks b JOIN search ON search.rowid=b.id WHERE {predicate} {constraints} {search}
             ORDER BY {order} b.day DESC,root DESC,line LIMIT ?3 OFFSET ?4"
         );
         let mut stmt = self.index.prepare(&sql)?;
-        let mut results = stmt.query(params![anchor.to_string(), terms, limit, offset])?;
+        let mut results = stmt.query(args.as_slice())?;
         let mut matches = Vec::new();
         while let Some(r) = results.next()? {
             let day = r.get::<_, String>(0)?.parse()?;
@@ -431,9 +504,10 @@ impl Journal {
 
 fn index_day(db: &Connection, day: &str, rows: &BTreeMap<usize, Row>) -> Result<()> {
     let mut insert = db.prepare(
-        "INSERT INTO blocks(day,line,root,visible,done,scheduled,due) VALUES(?,?,?,?,?,?,?)",
+        "INSERT INTO blocks(day,line,root,visible,done,scheduled,due,facts) VALUES(?,?,?,?,?,?,?,?)",
     )?;
     let mut search = db.prepare("INSERT INTO search(rowid,body,context,day) VALUES(?,?,?,?)")?;
+    let mut tag = db.prepare("INSERT INTO tags VALUES(?,?)")?;
     let mut root = 0;
     let mut in_section = false;
     for row in rows.values() {
@@ -449,9 +523,14 @@ fn index_day(db: &Connection, day: &str, rows: &BTreeMap<usize, Row>) -> Result<
             visible,
             row.done,
             row.scheduled.map(|d| d.to_string()),
-            row.due.map(|d| d.to_string())
+            row.due.map(|d| d.to_string()),
+            row.facts.len()
         ])?;
-        search.execute(params![db.last_insert_rowid(), row.text, row.context, day])?;
+        let id = db.last_insert_rowid();
+        search.execute(params![id, row.text, row.context, day])?;
+        for label in &row.tags {
+            tag.execute(params![id, label])?;
+        }
     }
     Ok(())
 }

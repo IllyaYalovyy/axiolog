@@ -42,6 +42,71 @@ editor ready for the next one.
 - **Ctrl+R** reloads external changes. If a save conflicts, copy the draft,
   cancel the edit, refresh and reopen the updated entry.
 
+## Knowledge base
+
+Open **Knowledge base** with **Ctrl+4**. A record can belong to several
+groups. Add tags directly in Markdown or use **Tags** to reuse an existing
+one. Leave the entry untagged when you are in a hurry.
+
+```markdown
+## Design review
+
+#project-b #client-a
+
+Decision: Keep the index local.
+
+### Facts
+
+- The client needs an offline export.
+- [ ] Check the backup format #storage
+```
+
+Select **#project-b** and **#client-a** together. The search field shows the
+active filters. Add words such as `backup` to narrow the results.
+
+- **Records** shows the original entries. **Untagged** finds records to
+  organize later. Click a tag badge in the journal to jump here.
+- **Facts & decisions** collects lines marked `Fact:` or `Decision:` and
+  prose or ordinary bullets under Facts or Decisions subheadings. **Open
+  source** takes you back to the evidence. The app uses explicit markers
+  and leaves the original writing intact.
+- **Tasks** includes open and completed tasks. Tasks inherit section tags.
+  A tag on a task applies to that task and its subtasks. In the example
+  the backup task belongs to all three groups.
+- **Mentions** looks for the words in a tag, such as “project b”, in records
+  missing one or more selected tags. **Review tags** prepares an edit.
+  Read it and save or cancel. Results can include code examples.
+
+Search accepts `#project-b`, `tag:#project-b` and `tag:none` in the journal
+and task views too. Tags start with a letter and can include digits, hyphens,
+underscores and slashes. Case is ignored. Searching `#backend` includes
+`#backend/db`. Counts on the Records and Tasks tabs show direct membership
+in each tag across the journal, including inherited task labels.
+
+## Developer notes
+
+Choose **Insert** in the journal to append a link, subheading, code block,
+diagram, fact or decision. Click saved text to edit its Markdown source.
+
+- Saved Markdown renders emphasis, inline code, lists, quotes, tables and
+  links. Click an HTTP or HTTPS URL or a named Markdown link to open it.
+  Embedded images are not fetched from your notes.
+- Use fenced code with a language name for highlighting. **Copy code**
+  copies the contents without the fence. Unrecognized languages and blocks
+  over 64 KiB use plain code styling.
+- Use a `mermaid` fence for local diagrams. The Rust renderer supports
+  flowcharts and sequence diagrams. Mermaid syntax coverage varies.
+  Blocks over 32 KiB or 300 lines and failed renders show the source.
+
+````markdown
+```mermaid
+flowchart LR
+    Capture --> Markdown
+    Markdown --> Search
+    Markdown --> Tasks
+```
+````
+
 ## Tasks
 
 - Type `- [ ] Send the invoice` on its own line anywhere in a section.
@@ -94,9 +159,11 @@ and mobile clients are outside this release.
 
 ## Development
 
-See the [desktop design](designs/RFC-001-desktop-journal.md) and
-[journal sections](designs/RFC-002-journal-sections.md) for the design decisions.
-Axiolog registers Journal and Tasks as compiled RetroWork modules.
+See the [desktop design](designs/RFC-001-desktop-journal.md),
+[journal sections](designs/RFC-002-journal-sections.md) and
+[knowledge design](designs/RFC-003-knowledge.md) for the design decisions.
+Axiolog registers Journal, Tasks and Knowledge as compiled RetroWork modules.
+The [framework assessment](designs/retrowork-assessment.md) covers the integration.
 The native GPUI document uses the platform's commands, settings, session
 lifecycle and background inbox. A single worker owns the files and SQLite
 connection. The Rust journal model has no UI imports.

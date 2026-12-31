@@ -5,7 +5,7 @@ use anyhow::{Result, ensure};
 use chrono::{NaiveDate, NaiveTime};
 use std::{collections::BTreeMap, fmt::Write as _, sync::Arc};
 
-use super::{CodeBlock, Row, date_in, task};
+use super::{CodeBlock, Row, date_in, knowledge, task};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Section {
@@ -13,7 +13,7 @@ pub struct Section {
     pub heading: String,
     pub parts: Vec<Part>,
     pub(super) end: usize,
-    pub(super) anchor: String,
+    pub anchor: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -219,12 +219,14 @@ pub(super) fn parse(day: NaiveDate, source: &str, revision: u64) -> BTreeMap<usi
         let text = body.iter().map(|l| l.text).collect::<Vec<_>>().join("\n");
         let text = with_heading(title, text.trim_matches('\n'));
         let stop = lines.get(end).map_or(source.len(), |l| l.offset);
+        let mut content = parts(day, revision, body, title);
+        let (tags, facts) = knowledge::classify(title, &mut content, &mut rows);
         let section = Section {
             time: time.to_owned(),
             heading: title.to_owned(),
             anchor,
             end: source[..stop].trim_end_matches(['\n', '\r']).len(),
-            parts: parts(day, revision, body, title, &mut rows),
+            parts: content,
         };
         rows.insert(
             start,
@@ -234,6 +236,8 @@ pub(super) fn parse(day: NaiveDate, source: &str, revision: u64) -> BTreeMap<usi
                 depth: 0,
                 text,
                 context: String::new(),
+                tags,
+                facts,
                 done: None,
                 scheduled: None,
                 due: None,
@@ -270,7 +274,7 @@ impl<'a> Outline<'a> {
         let (done, title) = task(text);
         let depth = self.0.len();
         self.0.push((indent, title));
-        Some(Row {
+        let mut row = Row {
             day,
             line: line.number,
             depth,
@@ -281,17 +285,15 @@ impl<'a> Outline<'a> {
             due: date_in(title, "due::"),
             revision,
             section: None,
-        })
+            tags: vec![],
+            facts: vec![],
+        };
+        knowledge::bullet(&mut row);
+        Some(row)
     }
 }
 
-fn parts(
-    day: NaiveDate,
-    revision: u64,
-    lines: &[Line<'_>],
-    title: &str,
-    rows: &mut BTreeMap<usize, Row>,
-) -> Vec<Part> {
+fn parts(day: NaiveDate, revision: u64, lines: &[Line<'_>], title: &str) -> Vec<Part> {
     let mut parts = Vec::new();
     let mut outline = Outline::default();
     let mut base = title.to_owned();
@@ -334,7 +336,6 @@ fn parts(
             parts.push(Part::Heading(hashes, name.to_owned()));
         } else if let Some(row) = outline.bullet(day, revision, line, &context) {
             if row.done.is_some() {
-                rows.insert(line.number, row.clone());
                 parts.push(Part::Task(row));
             } else {
                 parts.push(Part::Bullet(row.depth, row.text));

@@ -1,7 +1,7 @@
 //! Journal and agenda modules share a single file owner and command destination.
 
 use anyhow::{Result, anyhow};
-use axiolog::{Filter, Journal, Row};
+use axiolog::{Filter, Journal, Row, Topic};
 use chrono::Local;
 use retrowork_platform::{
     ActivationContext, ActivationError, CloseError, CommandContext, CommandError, CommandId,
@@ -27,6 +27,7 @@ pub fn build(path: &Path) -> Result<Platform> {
         .module(WorkbenchModule)
         .module(JournalModule(path.to_owned()))
         .module(TasksModule)
+        .module(KnowledgeModule)
         .state_file(path.join(".axiolog/session.json"))
         .build();
     if let Some(failed) = platform.modules().iter().find(|m| !m.is_active()) {
@@ -113,6 +114,25 @@ impl Module for JournalModule {
     }
 }
 
+struct KnowledgeModule;
+impl Module for KnowledgeModule {
+    fn manifest(&self) -> ModuleManifest {
+        ModuleManifest::bundled("axiolog.knowledge", "Knowledge base", Version::new(0, 1, 0))
+            .depends_on(Dependency::literal(JOURNAL, "^0.1"))
+    }
+    fn activate(&self, cx: &mut ActivationContext<'_>) -> Result<(), ActivationError> {
+        let book = cx.require_service::<Book>()?;
+        command(
+            cx,
+            &book,
+            "axiolog.knowledge",
+            "Knowledge base",
+            "ctrl-4",
+            Event::Show(Filter::Knowledge),
+        )
+    }
+}
+
 struct TasksModule;
 impl Module for TasksModule {
     fn manifest(&self) -> ModuleManifest {
@@ -159,6 +179,7 @@ fn command(
     cx.menu_item(MenuId::literal(MENU_VIEW), id, title, name.clone(), None, 5)?;
     let icon = match id {
         JOURNAL => "book-open",
+        "axiolog.knowledge" => "library",
         "axiolog.tasks" => "list-checks",
         "axiolog.today" => "calendar-check",
         "axiolog.search" => "search",
@@ -183,6 +204,14 @@ impl DocumentFactory for Factory {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub enum Panel {
+    #[default]
+    Closed,
+    Tags,
+    Insert,
+}
+
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Model {
     pub filter: Filter,
@@ -190,10 +219,13 @@ pub struct Model {
     pub draft: String,
     pub editing: Option<Edit>,
     pub rows: Rc<Vec<Row>>,
+    pub topics: Rc<Vec<Topic>>,
+    pub panel: Panel,
+    pub selection: Option<std::ops::Range<usize>>,
     pub document: u64,
     pub pending: bool,
     pub top: u64,
-    pub more: bool,
+    pub next_offset: Option<usize>,
     pub error: Option<String>,
     pub saving: bool,
     pub focus: (u64, bool),
@@ -219,6 +251,129 @@ impl Model {
             Some(Edit::Replace(row)) => row.section.is_some(),
             Some(Edit::Child(_)) => false,
             None => !quick_task(self.filter, &self.draft),
+        }
+    }
+
+    fn browse(&mut self, filter: Filter) {
+        self.filter = filter;
+        self.top += 1;
+        self.focus = (
+            self.focus.0 + 1,
+            filter.knowledge() && self.editing.is_none() && self.draft.is_empty(),
+        );
+    }
+
+    fn toggle_topic(&mut self, tag: &str) {
+        let normalized = self.query.replace("tag:#", "#");
+        let mut words: Vec<_> = normalized
+            .split_whitespace()
+            .filter(|s| *s != "tag:none")
+            .collect();
+        if tag == "tag:none" {
+            if !self.query.split_whitespace().any(|s| s == tag) {
+                words.retain(|s| !s.starts_with('#'));
+                words.push(tag);
+            }
+        } else if words.iter().any(|s| s.eq_ignore_ascii_case(tag)) {
+            words.retain(|s| !s.eq_ignore_ascii_case(tag));
+        } else {
+            words.push(tag);
+        }
+        self.query = words.join(" ");
+        self.browse(if self.filter.knowledge() {
+            self.filter
+        } else {
+            Filter::Knowledge
+        });
+    }
+
+    fn insert_tag(&mut self, name: &str) {
+        if self.section_mode()
+            && self.draft.lines().next_back().is_some_and(|last| {
+                let last = last.trim_start();
+                last.starts_with("- ")
+                    || last.starts_with("```")
+                    || last.starts_with("~~~")
+                    || last.starts_with("## ")
+                    || last.starts_with("# ")
+            })
+        {
+            self.draft.push_str("\n\n");
+        } else if !self.draft.is_empty() && !self.draft.ends_with(char::is_whitespace) {
+            self.draft.push(' ');
+        }
+        self.draft.push('#');
+        self.draft.push_str(name);
+        self.focus = (self.focus.0 + 1, false);
+    }
+
+    fn classify(&mut self, row: &Row) {
+        if self.begin(row, false) {
+            let names = axiolog::tags(&self.query.replace("tag:#", "#"));
+            if row.section.is_some() {
+                self.draft.push_str("\n\n");
+            }
+            for name in names {
+                if !row.tags.contains(&name) {
+                    self.insert_tag(&name);
+                }
+            }
+        }
+    }
+
+    fn change_draft(&mut self, event: &Event) {
+        match event {
+            Event::Panel(panel) => {
+                self.panel = if self.panel == *panel {
+                    Panel::Closed
+                } else {
+                    *panel
+                };
+            }
+            Event::Insert(text, placeholder) => {
+                if !self.draft.is_empty() {
+                    self.draft
+                        .push_str(if self.section_mode() { "\n\n" } else { " " });
+                }
+                self.draft.push_str(text);
+                self.selection = self
+                    .draft
+                    .rfind(placeholder)
+                    .map(|i| i..i + placeholder.len());
+                self.panel = Panel::Closed;
+                self.focus = (self.focus.0 + 1, false);
+            }
+            Event::Classify(row) => self.classify(row),
+            Event::InsertTag(name) => self.insert_tag(name),
+            Event::Heading => {
+                self.draft.insert_str(0, "## ");
+                self.focus = (self.focus.0 + 1, false);
+            }
+            Event::Child => {
+                if let Some(Edit::Replace(row)) = &self.editing
+                    && self.draft == row.text
+                {
+                    self.editing = Some(Edit::Child(row.clone()));
+                    "[ ] ".clone_into(&mut self.draft);
+                    self.focus = (self.focus.0 + 1, false);
+                }
+            }
+            Event::Cancel => {
+                self.draft.clear();
+                self.panel = Panel::Closed;
+                self.editing = None;
+                self.error = None;
+                self.focus = (self.focus.0 + 1, false);
+            }
+            Event::Convert => {
+                self.convert();
+            }
+            Event::Schedule(days) => {
+                let date = Local::now().date_naive() + chrono::Duration::days(*days);
+                schedule(&mut self.draft, date);
+                self.focus = (self.focus.0 + 1, false);
+            }
+            _ => unreachable!(),
         }
     }
 
@@ -276,6 +431,13 @@ impl NativeModel for Model {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
     Show(Filter),
+    Browse(Filter),
+    Topic(String),
+    OpenTopic(String, bool),
+    Panel(Panel),
+    Insert(&'static str, &'static str),
+    InsertTag(String),
+    Classify(Row),
     Find,
     Search(String),
     Draft(String),
@@ -359,6 +521,7 @@ impl NativeProvider for Book {
 impl Book {
     fn apply(&self, event: &Event) {
         let mut m = self.state.borrow_mut();
+        m.selection = None;
         let mut action = Action::Read;
         match event {
             Event::Draft(text) => {
@@ -370,17 +533,25 @@ impl Book {
                 m.top += 1;
             }
             Event::Show(filter) => {
-                m.filter = *filter;
-                m.top += 1;
                 m.query.clear();
-                m.focus = (m.focus.0 + 1, false);
+                m.browse(*filter);
+            }
+            Event::Browse(filter) => m.browse(*filter),
+            Event::Topic(tag) => m.toggle_topic(tag),
+            Event::OpenTopic(tag, task) => {
+                m.query.clone_from(tag);
+                m.browse(if *task {
+                    Filter::RelatedTasks
+                } else {
+                    Filter::Knowledge
+                });
             }
             Event::Find => {
                 m.filter = Filter::Journal;
                 m.top += 1;
                 m.focus = (m.focus.0 + 1, true);
             }
-            Event::Next if m.pending || !m.more => return,
+            Event::Next if m.pending || m.next_offset.is_none() => return,
             Event::Next => action = Action::Extend,
             Event::Refresh => {
                 m.top += 1;
@@ -403,36 +574,16 @@ impl Book {
                 m.focus = (m.focus.0 + 1, false);
                 action = Action::Follow(*day, anchor.clone());
             }
-            Event::Heading => {
-                m.draft.insert_str(0, "## ");
-                m.focus = (m.focus.0 + 1, false);
-                return;
-            }
-            Event::Child => {
-                if let Some(Edit::Replace(row)) = &m.editing
-                    && m.draft == row.text
-                {
-                    m.editing = Some(Edit::Child(row.clone()));
-                    "[ ] ".clone_into(&mut m.draft);
-                    m.focus = (m.focus.0 + 1, false);
-                }
-                return;
-            }
-            Event::Cancel => {
-                m.draft.clear();
-                m.editing = None;
-                m.error = None;
-                m.focus = (m.focus.0 + 1, false);
-                return;
-            }
-            Event::Convert => {
-                m.convert();
-                return;
-            }
-            Event::Schedule(days) => {
-                let date = Local::now().date_naive() + chrono::Duration::days(*days);
-                schedule(&mut m.draft, date);
-                m.focus = (m.focus.0 + 1, false);
+            Event::Heading
+            | Event::Child
+            | Event::Cancel
+            | Event::Convert
+            | Event::Schedule(_)
+            | Event::Panel(_)
+            | Event::Insert(..)
+            | Event::InsertTag(_)
+            | Event::Classify(_) => {
+                m.change_draft(event);
                 return;
             }
             Event::Check(_) if m.editing.is_some() => {
@@ -462,7 +613,7 @@ impl Book {
             filter: m.filter,
             query: m.query.clone(),
             offset: if matches!(action, Action::Extend) {
-                m.rows.len()
+                m.next_offset.unwrap_or_default()
             } else {
                 0
             },
@@ -524,8 +675,13 @@ struct Request {
     action: Action,
 }
 
+struct Results {
+    rows: Vec<Row>,
+    topics: Option<Vec<Topic>>,
+}
+
 impl Request {
-    fn run(&self, journal: &mut Journal) -> Result<(usize, Vec<Row>)> {
+    fn run(&self, journal: &mut Journal) -> Result<Results> {
         let today = Local::now().date_naive();
         match &self.action {
             Action::Read | Action::Extend => {}
@@ -533,7 +689,10 @@ impl Request {
                 let row = journal.section(*day, anchor).ok_or_else(|| {
                     anyhow!("Source section unavailable. Check the heading in {day}.md.")
                 })?;
-                return Ok((0, vec![row.clone()]));
+                return Ok(Results {
+                    rows: vec![row.clone()],
+                    topics: None,
+                });
             }
             Action::Refresh => journal.refresh()?,
             Action::Toggle(row) => journal.toggle(row)?,
@@ -556,10 +715,16 @@ impl Request {
             }
         }
         let rows = journal.page(self.filter, &self.query, today, self.offset, self.limit + 1)?;
-        Ok((self.offset, rows))
+        let topics = if matches!(self.action, Action::Read | Action::Extend) && self.generation > 1
+        {
+            None
+        } else {
+            Some(journal.topics()?)
+        };
+        Ok(Results { rows, topics })
     }
 
-    fn finish(self, model: &mut Model, result: Result<(usize, Vec<Row>)>) {
+    fn finish(self, model: &mut Model, mut result: Result<Results>) {
         if self.generation == model.generation {
             model.pending = false;
         }
@@ -570,15 +735,21 @@ impl Request {
             && let Action::Save(_, text) = &self.action
             && model.draft == *text
         {
+            model.panel = Panel::Closed;
             model.draft.clear();
             model.editing = None;
-            model.focus = (model.focus.0 + 1, false);
+            model.focus = (model.focus.0 + 1, model.filter.knowledge());
+        }
+        if let Ok(Results { topics, .. }) = &mut result
+            && let Some(topics) = topics.take()
+        {
+            model.topics = Rc::new(topics);
         }
         match result {
-            Ok((offset, mut rows)) if self.generation == model.generation => {
-                model.more = rows.len() > self.limit;
+            Ok(Results { mut rows, .. }) if self.generation == model.generation => {
+                model.next_offset = (rows.len() > self.limit).then_some(self.offset + self.limit);
                 rows.truncate(self.limit);
-                if offset == 0 {
+                if self.offset == 0 {
                     model.rows = Rc::new(rows);
                 } else {
                     Rc::make_mut(&mut model.rows).extend(rows);

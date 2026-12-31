@@ -195,3 +195,53 @@ fn diagrams_are_local_previews_and_fences_are_independent() -> anyhow::Result<()
     }
     Ok(())
 }
+#[test]
+fn knowledge_intersects_tags_and_separates_task_scope() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let day = NaiveDate::from_ymd_opt(2026, 4, 1).unwrap();
+    let mut book = Journal::open(dir.path())?;
+    book.append(day,"## Review\n#Client-A #project-b #project-b\n\n**Decision:** Adopt SQLite.\n### Facts\n- Schema version 3\n- [ ] Test #backend/db\n  - [ ] Benchmark\n- [ ] Publish\n\n```md\n#ignore\nFact: no\n```")?;
+    book.append(day, "Other #client-a #project-b2")?;
+    book.append(day, "Scratch `#ignored` https://example.org/#ignored")?;
+    drop(book);
+    let mut book = Journal::open(dir.path())?;
+    let both = "#client-a tag:#PROJECT-B";
+    let records = book.rows(Filter::Knowledge, both, day)?;
+    assert_eq!(records.len(), 1);
+    assert_eq!(
+        records[0].facts,
+        ["**Decision:** Adopt SQLite.", "Schema version 3"]
+    );
+    assert_eq!(book.rows(Filter::Facts, "#project-b sqlite", day)?.len(), 1);
+    assert_eq!(book.rows(Filter::Knowledge, "tag:none", day)?.len(), 1);
+    assert_eq!(book.rows(Filter::Open, both, day)?.len(), 3);
+    assert_eq!(
+        book.rows(Filter::Open, "#backend #project-b", day)?.len(),
+        2
+    );
+    assert_eq!(book.rows(Filter::Open, "#backend publish", day)?.len(), 0);
+    let tasks = book.rows(Filter::Open, "#backend/db benchmark", day)?;
+    book.toggle(&tasks[0])?;
+    assert_eq!(book.rows(Filter::Done, both, day)?.len(), 1);
+    assert_eq!(book.topics()?.len(), 4);
+    let current = book.rows(Filter::Knowledge, both, day)?;
+    book.edit(&current[0], "## Review\n#client-a\n- [ ] Publish")?;
+    assert_eq!(book.rows(Filter::Open, both, day)?.len(), 0);
+    assert_eq!(book.rows(Filter::Facts, "", day)?, vec![]);
+    assert_eq!(book.topics()?.len(), 2);
+    Ok(())
+}
+
+#[test]
+fn suggests_older_mentions_that_lack_selected_tags() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let day = NaiveDate::from_ymd_opt(2026, 4, 1).unwrap();
+    let mut book = Journal::open(dir.path())?;
+    book.append(day, "Project B approved by Client A")?;
+    book.append(day, "Different project #client-a")?;
+    book.append(day, "Review #project-b #client-a")?;
+    let rows = book.rows(Filter::Mentions, "#client-a #project-b", day)?;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].title(), "Project B approved by Client A");
+    Ok(())
+}
