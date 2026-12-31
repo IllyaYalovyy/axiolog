@@ -13,7 +13,7 @@ use gpui::{
     component::{
         ActiveTheme as _, Icon, Sizable as _,
         button::{Button, ButtonVariants as _},
-        input::{Input, InputEvent, InputState, Textarea, TextareaState},
+        input::{Editor, EditorState, Input, InputEvent, InputState},
     },
     div, list,
     prelude::FluentBuilder as _,
@@ -33,7 +33,7 @@ type View<'a> = ViewContext<'a, Event>;
 pub struct JournalView(RefCell<Option<Fields>>);
 
 struct Fields {
-    draft: Entity<TextareaState>,
+    draft: Entity<EditorState>,
     multiline: bool,
     search: Entity<InputState>,
     _subscriptions: [Subscription; 2],
@@ -47,8 +47,14 @@ struct Fields {
 impl Fields {
     fn new(cx: &mut View<'_>, document: u64) -> Self {
         let draft = cx.app.new(|app| {
-            TextareaState::new(cx.window, app)
-                .auto_grow(1, 9)
+            EditorState::new(cx.window, app)
+                .language("markdown")
+                .line_number(false)
+                .folding(false)
+                .searchable(false)
+                .auto_close(false)
+                .smart_indent(true)
+                .soft_wrap(true)
                 .placeholder("Write a thought…")
         });
         let search = cx
@@ -154,19 +160,30 @@ fn button(cx: &View<'_>, id: &str, label: &str, event: Event, selected: bool) ->
         .into_any_element()
 }
 
-fn draft_field(cx: &View<'_>, input: &Entity<TextareaState>) -> AnyElement {
+fn draft_field(cx: &View<'_>, input: &Entity<EditorState>) -> AnyElement {
     let field = input.read(cx.app);
+    let value = field.value();
+    let lines = value
+        .split('\n')
+        .take(10)
+        .map(|line| line.chars().count() / 80 + 1)
+        .sum::<usize>();
+    let rows = u8::try_from(lines.min(10)).unwrap_or(10);
     let focused = field.focus_handle(cx.app).is_focused(cx.window);
     div()
         .relative()
         .min_w_0()
         .flex_1()
-        .child(Textarea::new(input))
+        .child(
+            Editor::new(input)
+                .text_size(px(14.))
+                .h(px(18. + f32::from(rows) * 21.)),
+        )
         .child(
             cx.observe(
                 Control::new("entry", Role::TextField, "Journal entry")
                     .focused(focused)
-                    .value(field.value().to_string()),
+                    .value(value.to_string()),
             ),
         )
         .into_any_element()

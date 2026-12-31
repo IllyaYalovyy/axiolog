@@ -441,3 +441,27 @@ fn copy_code_excludes_the_markdown_fence(cx: &mut TestAppContext) {
     );
     assert!(ui.snapshot().find("doc.cancel").is_none());
 }
+
+#[gpui::test]
+fn markdown_editor_indents_and_outdents(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ui = launch(cx, dir.path());
+    ui.wait(|s| s.find("doc.entry").is_some_and(|n| n.focused));
+    ui.cx.simulate_input(ui.window, "### Notes\n");
+    ui.snapshot();
+    ui.cx.simulate_keystrokes(ui.window, "tab");
+    ui.cx.simulate_input(ui.window, "- Child");
+    ui.snapshot();
+    ui.cx.simulate_keystrokes(ui.window, "enter");
+    let value = |ui: &mut Desktop| {
+        ui.snapshot()
+            .find("doc.entry")
+            .unwrap()
+            .value
+            .clone()
+            .unwrap()
+    };
+    assert_eq!(value(&mut ui), "### Notes\n  - Child\n  ");
+    ui.cx.simulate_keystrokes(ui.window, "shift-tab");
+    assert_eq!(value(&mut ui), "### Notes\n  - Child\n");
+}
