@@ -649,7 +649,9 @@ dependencies = [
  "chrono",
  "futures",
  "gpui-kit",
+ "markdown",
  "mermaid-rs-renderer",
+ "percent-encoding",
  "retrowork-platform",
  "retrowork-workbench",
  "rusqlite",
@@ -658,6 +660,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "two-face",
+ "url",
 ]
 
 [[package]]

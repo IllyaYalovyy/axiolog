@@ -924,3 +924,86 @@ fn duplicate_keeps_graph_focus_and_leaves_the_original_search_alone(cx: &mut Tes
                 .is_some_and(|n| n.value.as_deref() == Some(""))
     });
 }
+
+#[gpui::test]
+fn attachments_open_and_zoom_without_editing(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let picture = dir.path().join("Flow chart.svg");
+    let doc = dir.path().join("Plan #1.pdf");
+    fs::write(&picture, r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="50"><rect width="100" height="50" fill="blue"/></svg>"#).unwrap();
+    fs::write(&doc, "plan").unwrap();
+    let mut ui = launch(cx, dir.path());
+    ui.wait(|s| s.find("doc.entry").is_some_and(|n| n.focused));
+    ui.click("doc.attach");
+    ui.cx.simulate_path_prompt_response(|options| {
+        assert!(options.multiple && options.files && !options.directories);
+        Some(vec![doc, picture])
+    });
+    ui.wait(|s| {
+        s.find("doc.entry").is_some_and(|n| {
+            n.value
+                .as_deref()
+                .is_some_and(|v| v.contains("Flow%20chart.svg"))
+        })
+    });
+    ui.click("doc.save");
+    ui.wait(|s| s.find("doc.row-0").is_some());
+    let title = ui.snapshot().find("doc.row-0").unwrap().visible.unwrap();
+    let click = |dy| {
+        VisualTestContext::from_window(ui.window, &ui.cx).simulate_click(
+            point(px(title.x + 25.), px(title.y + title.height + dy)),
+            Modifiers::default(),
+        );
+    };
+    click(12.);
+    assert_eq!(
+        ui.cx.opened_path(),
+        Some(dir.path().join("assets/Plan #1.pdf"))
+    );
+    click(40.);
+    ui.wait(|s| s.find("doc.zoom-in").is_some());
+    ui.click("doc.zoom-in");
+    assert!(
+        ui.snapshot()
+            .find("doc.zoom-fit")
+            .unwrap()
+            .label
+            .contains("125%")
+    );
+    ui.click("doc.zoom-out");
+    ui.click("doc.image-open");
+    assert_eq!(
+        ui.cx.opened_path(),
+        Some(dir.path().join("assets/Flow chart.svg"))
+    );
+    ui.click("doc.image-close");
+    assert!(ui.snapshot().find("doc.cancel").is_none());
+}
+
+#[gpui::test]
+fn attached_task_images_stay_compact_and_open_in_the_same_tab(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let picture = dir.path().join("Diagram.svg");
+    fs::write(&picture, r#"<svg xmlns="http://www.w3.org/2000/svg" width="700" height="400"><rect width="700" height="400" fill="blue"/></svg>"#).unwrap();
+    let mut ui = launch(cx, dir.path());
+    ui.wait(|s| s.find("doc.entry").is_some_and(|n| n.focused));
+    ui.cx.simulate_input(ui.window, "- [ ] Review");
+    ui.click("doc.attach");
+    ui.cx.simulate_path_prompt_response(|_| Some(vec![picture]));
+    ui.wait(|s| {
+        s.find("doc.entry").is_some_and(|n| {
+            n.value.as_deref() == Some("- [ ] Review ![Diagram.svg](../assets/Diagram.svg)")
+        })
+    });
+    ui.click("doc.save");
+    ui.wait(|s| s.find("doc.check-0").is_some());
+    let task = ui.snapshot().find("doc.task-0").unwrap().visible.unwrap();
+    assert!(task.height < 90., "{task:?}");
+    VisualTestContext::from_window(ui.window, &ui.cx).simulate_click(
+        point(px(task.x + 84.), px(task.center().1)),
+        Modifiers::default(),
+    );
+    ui.wait(|s| s.find("doc.image-close").is_some());
+    ui.click("doc.image-close");
+    assert!(ui.snapshot().find("doc.cancel").is_none());
+}

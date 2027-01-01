@@ -1,4 +1,4 @@
-use super::{View, button, field, rich, section_action};
+use super::{Links, View, button, field, section_action};
 use crate::app::{Event, Model, TAG_PAGE};
 use axiolog::{Filter, Row};
 use gpui::base::StyledExt as _;
@@ -10,11 +10,15 @@ use gpui::{
 use gpui::{Entity, component::input::InputState};
 use retrowork_workbench::{
     semantics::{Control, Role},
-    views::{EventSink, Observer},
+    views::Observer,
 };
-use std::rc::Rc;
 
-pub(super) fn header(m: &Model, input: &Entity<InputState>, cx: &View<'_>) -> AnyElement {
+pub(super) fn header(
+    m: &Model,
+    input: &Entity<InputState>,
+    sink: &Links,
+    cx: &View<'_>,
+) -> AnyElement {
     let muted = cx.app.theme().muted_foreground;
     let mut tabs = div().flex().items_center().gap_1().flex_wrap();
     for (id, name, filter) in [
@@ -75,7 +79,7 @@ pub(super) fn header(m: &Model, input: &Entity<InputState>, cx: &View<'_>) -> An
             |s| s.child(kinds(m, cx)),
         )
         .when(m.filter != Filter::Graph, |s| {
-            s.child(topics(m, input, cx, false))
+            s.child(topics(m, input, sink, cx, false))
         })
         .when_some(m.error.as_ref(), |s, e| {
             s.child(div().text_color(cx.app.theme().danger).child(e.clone()))
@@ -101,7 +105,7 @@ fn kinds(m: &Model, cx: &View<'_>) -> gpui::Div {
     line
 }
 
-fn profile(m: &Model, cx: &View<'_>, name: &str) -> gpui::Div {
+fn profile(m: &Model, sink: &Links, cx: &View<'_>, name: &str) -> gpui::Div {
     let mut line = div().flex().items_center().gap_2().text_sm();
     if m.pending {
         return line;
@@ -109,10 +113,10 @@ fn profile(m: &Model, cx: &View<'_>, name: &str) -> gpui::Div {
     if let Some(profile) = &m.profile {
         line = line
             .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(rich("tag-description".to_owned(), &profile.description).max_lines(2)),
+                div().flex_1().min_w_0().child(
+                    sink.rich("tag-description".to_owned(), &profile.description)
+                        .max_lines(2),
+                ),
             )
             .child(button(
                 cx,
@@ -189,6 +193,7 @@ fn tag_search(m: &Model, input: &Entity<InputState>, cx: &View<'_>, insert: bool
 pub(super) fn topics(
     m: &Model,
     input: &Entity<InputState>,
+    sink: &Links,
     cx: &View<'_>,
     insert: bool,
 ) -> AnyElement {
@@ -262,7 +267,7 @@ pub(super) fn topics(
         .child(tag_search(m, input, cx, insert))
         .child(line);
     if !insert && let [name] = active.as_slice() {
-        panel = panel.child(profile(m, cx, name));
+        panel = panel.child(profile(m, sink, cx, name));
     }
     panel.into_any_element()
 }
@@ -271,7 +276,7 @@ pub(super) fn fact(
     row: &Row,
     index: usize,
     observer: &Observer,
-    sink: &Rc<EventSink<Event>>,
+    sink: &Links,
     app: &App,
 ) -> AnyElement {
     let source = if row.section.is_some() {
@@ -338,7 +343,7 @@ pub(super) fn fact(
                     div()
                         .flex_1()
                         .min_w_0()
-                        .child(rich(format!("claim-{index}-{i}"), &text.text)),
+                        .child(sink.rich(format!("claim-{index}-{i}"), &text.text)),
                 )
                 .when_some(text.anchor.as_ref(), |s, id| {
                     s.child(
@@ -365,14 +370,14 @@ pub(super) fn badges(
     key: &str,
     task: bool,
     observer: &Observer,
-    sink: &Rc<EventSink<Event>>,
+    sink: &Links,
     app: &App,
 ) -> gpui::Div {
     let mut line = div().flex().flex_wrap().items_center().gap_1();
     for tag in tags {
         let label = format!("#{tag}");
         let id = format!("badge-{key}-{tag}");
-        let target = sink.clone();
+        let target = sink.events.clone();
         let event = Event::OpenTopic(label.clone(), task);
         let chip = div()
             .id(gpui::SharedString::from(id.clone()))

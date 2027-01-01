@@ -1,5 +1,5 @@
 //! Calendar controls and read-only report rows. Actual edits happen at the source.
-use super::{View, button, display_title, rich, section_action};
+use super::{Links, View, button, display_title, section_action};
 use crate::app::{Event, Model};
 use axiolog::{Filter, Period, Report, Row};
 use chrono::Local;
@@ -9,9 +9,8 @@ use gpui::{
 };
 use retrowork_workbench::{
     semantics::{Control, Role},
-    views::{EventSink, Observer},
+    views::Observer,
 };
-use std::rc::Rc;
 
 fn kind_buttons(report: Report, period: Period, cx: &View<'_>) -> gpui::Div {
     let mut kinds = div().flex().gap_1().flex_wrap();
@@ -132,7 +131,7 @@ pub(super) fn item(
     index: usize,
     filter: Filter,
     observer: &Observer,
-    sink: &Rc<EventSink<Event>>,
+    sink: &Links,
     app: &App,
 ) -> AnyElement {
     let Filter::Report(kind, period) = filter else {
@@ -179,7 +178,7 @@ pub(super) fn item(
                 .flex_1()
                 .min_w_0()
                 .text_size(px(15.))
-                .child(rich(format!("task-report-{index}"), &title))
+                .child(sink.rich(format!("task-report-{index}"), &title))
                 .when(!context.is_empty(), |s| {
                     s.child(
                         div()

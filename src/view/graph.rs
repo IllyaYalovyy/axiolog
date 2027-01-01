@@ -1,5 +1,5 @@
 //! A focused, paged neighborhood with explicit edge direction.
-use super::{View, button, rich};
+use super::{Links, View, button};
 use crate::app::{
     Event, Model,
     graph::{Navigate, PAGE, Page},
@@ -27,7 +27,7 @@ fn title(node: &GraphNode) -> String {
     }
 }
 
-fn label(key: &str, node: &GraphNode, cx: &View<'_>) -> gpui::Div {
+fn label(key: &str, node: &GraphNode, sink: &Links, cx: &View<'_>) -> gpui::Div {
     let theme = cx.app.theme();
     let warning = matches!(node.kind.as_str(), "Missing" | "Ambiguous");
     div()
@@ -50,7 +50,7 @@ fn label(key: &str, node: &GraphNode, cx: &View<'_>) -> gpui::Div {
                 .flex_1()
                 .min_w_0()
                 .text_sm()
-                .child(rich(format!("{key}-text"), &node.title)),
+                .child(sink.rich(format!("{key}-text"), &node.title)),
         )
         .when_some(node.anchor.as_ref(), |s, id| {
             s.child(
@@ -71,7 +71,7 @@ fn label(key: &str, node: &GraphNode, cx: &View<'_>) -> gpui::Div {
         })
 }
 
-fn link(hit: &GraphHit, index: usize, cx: &View<'_>) -> AnyElement {
+fn link(hit: &GraphHit, index: usize, sink: &Links, cx: &View<'_>) -> AnyElement {
     let theme = cx.app.theme();
     let arrow = if hit.incoming { "←" } else { "→" };
     let relation = format!("{arrow} {}", hit.relation);
@@ -104,7 +104,7 @@ fn link(hit: &GraphHit, index: usize, cx: &View<'_>) -> AnyElement {
                     .child(relation),
             )
         })
-        .child(label(&id, &hit.node, cx))
+        .child(label(&id, &hit.node, sink, cx))
         .child(cx.observe(Control::new(id.clone(), Role::Row, &hit.node.kind).value(text)))
         .on_click(cx.component_listener(&id, move |_: &ClickEvent| {
             Some(Event::Graph(Navigate::Visit(node)))
@@ -128,7 +128,7 @@ fn copy_link(id: &str, cx: &View<'_>) -> gpui::Div {
         .child(cx.observe(Control::new("copy-link", Role::Button, "Copy link")))
 }
 
-fn focus(node: &GraphNode, page: &Page, cx: &View<'_>) -> gpui::Div {
+fn focus(node: &GraphNode, page: &Page, sink: &Links, cx: &View<'_>) -> gpui::Div {
     let theme = cx.app.theme();
     let mut actions = div().flex().items_center().gap_1().flex_wrap();
     if let Some(row) = &page.source {
@@ -187,7 +187,7 @@ fn focus(node: &GraphNode, page: &Page, cx: &View<'_>) -> gpui::Div {
         .flex_col()
         .gap_1()
         .text_sm()
-        .child(label("selected", node, cx))
+        .child(label("selected", node, sink, cx))
         .child(actions)
 }
 
@@ -218,7 +218,7 @@ fn kinds(query: &str, cx: &View<'_>) -> gpui::Div {
     picker
 }
 
-pub(super) fn view(m: &Model, cx: &View<'_>) -> AnyElement {
+pub(super) fn view(m: &Model, sink: &Links, cx: &View<'_>) -> AnyElement {
     let state = &m.graph;
     let page = &state.page;
     let theme = cx.app.theme();
@@ -281,7 +281,7 @@ pub(super) fn view(m: &Model, cx: &View<'_>) -> AnyElement {
         .flex_1()
         .overflow_y_scroll()
         .when_some(page.selected.as_ref(), |s, node| {
-            s.child(focus(node, page, cx))
+            s.child(focus(node, page, sink, cx))
         })
         .when(page.links.is_empty(), |s| {
             s.child(
@@ -297,7 +297,7 @@ pub(super) fn view(m: &Model, cx: &View<'_>) -> AnyElement {
                 .iter()
                 .take(PAGE)
                 .enumerate()
-                .map(|(i, hit)| link(hit, i, cx)),
+                .map(|(i, hit)| link(hit, i, sink, cx)),
         );
     div()
         .flex()

@@ -1,6 +1,7 @@
 //! The journal files are authoritative. Row numbers are valid only for the
 //! snapshot that produced them, including when a task appears in another view.
 
+mod attachments;
 mod reports;
 pub use reports::{Period, Report};
 mod graph;

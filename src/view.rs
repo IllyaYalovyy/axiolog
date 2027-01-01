@@ -1,11 +1,13 @@
 //! Native workbench document. Only the input controls retain toolkit state.
 
+mod attachments;
 mod graph;
 mod knowledge;
 mod markdown;
 mod reports;
 mod shortcuts;
 use crate::app::shortcuts::{Command, Shortcut, Target};
+use attachments::Links;
 use axiolog::{Filter, Part, Row, Section};
 use chrono::Local;
 use gpui::base::StyledExt as _;
@@ -22,24 +24,34 @@ use gpui::{
     div, list,
     prelude::FluentBuilder as _,
 };
-use markdown::rich;
 use retrowork_workbench::{
     px,
     semantics::{Control, Role},
-    views::{EventSink, Observer, ViewContext, ViewRenderer},
+    views::{Observer, ViewContext, ViewRenderer},
 };
 use std::cell::RefCell;
 
 use crate::app::{Edit, Event, Model, Panel, filter_title as view_title, strip_task};
 type View<'a> = ViewContext<'a, Event>;
 
-#[derive(Default)]
 pub struct JournalView {
+    root: std::path::PathBuf,
     tabs: RefCell<std::collections::BTreeMap<u64, Fields>>,
     active: std::cell::Cell<u64>,
 }
 
+impl JournalView {
+    pub fn new(root: &std::path::Path) -> Self {
+        Self {
+            root: root.to_owned(),
+            tabs: RefCell::default(),
+            active: std::cell::Cell::default(),
+        }
+    }
+}
+
 struct Fields {
+    links: Links,
     draft: Entity<EditorState>,
     multiline: bool,
     search: Entity<InputState>,
@@ -54,7 +66,7 @@ struct Fields {
 }
 
 impl Fields {
-    fn new(cx: &mut View<'_>) -> Self {
+    fn new(root: &std::path::Path, cx: &mut View<'_>) -> Self {
         let draft = cx.app.new(|app| {
             EditorState::new(cx.window, app)
                 .language("markdown")
@@ -143,6 +155,7 @@ impl Fields {
             },
         );
         Self {
+            links: Links::new(root, cx),
             draft,
             multiline: true,
             search,
@@ -277,7 +290,7 @@ impl ViewRenderer for JournalView {
         tabs.retain(|id, _| model.live.contains(id));
         let fields = tabs
             .entry(model.document)
-            .or_insert_with(|| Fields::new(cx));
+            .or_insert_with(|| Fields::new(&self.root, cx));
         let activated = model.active && self.active.replace(model.document) != model.document;
         fields.sync(model, cx, activated);
         let theme = cx.app.theme();
@@ -345,11 +358,17 @@ impl ViewRenderer for JournalView {
                             .when(model.naming.is_some(), |s| {
                                 s.child(shortcuts::name_field(&fields.pin, cx))
                             })
-                            .child(header(model, fields, cx))
-                            .child(if model.filter == Filter::Graph {
-                                graph::view(model, cx)
-                            } else {
-                                stream(model, fields, cx)
+                            .when_some(model.preview.as_ref(), |s, (path, zoom)| {
+                                s.child(attachments::viewer(path, *zoom, cx))
+                            })
+                            .when(model.preview.is_none(), |s| {
+                                s.child(header(model, fields, cx)).child(
+                                    if model.filter == Filter::Graph {
+                                        graph::view(model, &fields.links, cx)
+                                    } else {
+                                        stream(model, fields, cx)
+                                    },
+                                )
                             }),
                     ),
             )
@@ -370,7 +389,7 @@ fn header(model: &Model, fields: &Fields, cx: &View<'_>) -> AnyElement {
             return reports::header(model, kind, period, cx);
         }
         if model.filter.knowledge() {
-            return knowledge::header(model, &fields.tags, cx);
+            return knowledge::header(model, &fields.tags, &fields.links, cx);
         }
     }
     composer(model, fields, cx)
@@ -504,7 +523,13 @@ fn panel_button(cx: &View<'_>, model: &Model, panel: Panel, id: &str, label: &st
 fn panel_content(cx: &View<'_>, model: &Model, fields: &Fields) -> Option<AnyElement> {
     match model.panel {
         Panel::Closed => None,
-        Panel::Tags => Some(knowledge::topics(model, &fields.tags, cx, true)),
+        Panel::Tags => Some(knowledge::topics(
+            model,
+            &fields.tags,
+            &fields.links,
+            cx,
+            true,
+        )),
         Panel::Insert => {
             let mut menu = div().flex().flex_wrap().gap_1().child(button(
                 cx,
@@ -616,6 +641,7 @@ fn composer(model: &Model, fields: &Fields, cx: &View<'_>) -> AnyElement {
                 ))
                 .child(panel_button(cx, model, Panel::Tags, "tags", "Tags"))
                 .child(panel_button(cx, model, Panel::Insert, "insert", "Insert"))
+                .child(attachments::picker(cx))
                 .when(task, |s| {
                     s.child(button(cx, "plan-today", "Today", Event::Schedule(0), false))
                         .child(button(
@@ -709,7 +735,7 @@ fn stream(model: &Model, fields: &mut Fields, cx: &View<'_>) -> AnyElement {
     let grouped =
         matches!(model.filter, Filter::Journal | Filter::Day(_)) && model.query.is_empty();
     let observer = cx.observer();
-    let sink = std::rc::Rc::new(cx.sink("stream"));
+    let sink = fields.links.clone();
     list(state.clone(), move |index, _, app| {
         let row = &items[index];
         let theme = app.theme();
@@ -766,9 +792,9 @@ fn section_action(
     label: &str,
     event: Event,
     observer: &Observer,
-    sink: &std::rc::Rc<EventSink<Event>>,
+    sink: &Links,
 ) -> AnyElement {
-    let target = sink.clone();
+    let target = sink.events.clone();
     let icon = match &event {
         Event::Continue(_) => IconName::CornerDownRight,
         Event::Classify(_) => IconName::Tags,
@@ -810,14 +836,14 @@ fn section_header(
     index: usize,
     single: bool,
     observer: &Observer,
-    sink: &std::rc::Rc<EventSink<Event>>,
+    sink: &Links,
     app: &App,
 ) -> gpui::Div {
     let id = format!("row-{index}");
     let edit = std::rc::Rc::new(Event::StartEdit(row.clone()));
 
     let resume = Event::Continue(row.clone());
-    let target = sink.clone();
+    let target = sink.events.clone();
     let heading = div()
         .id(SharedString::from(id.clone()))
         .relative()
@@ -838,7 +864,7 @@ fn section_header(
             div()
                 .text_size(px(17.))
                 .font_semibold()
-                .child(rich(format!("title-{index}"), &section.heading)),
+                .child(sink.rich(format!("title-{index}"), &section.heading)),
         )
         .child(observer.observe(Control::new(id, Role::Row, row.title()).value(row.text.clone())))
         .on_click(move |_, window, app| {
@@ -907,7 +933,7 @@ fn section_view(
     index: usize,
     single: bool,
     observer: &Observer,
-    sink: &std::rc::Rc<EventSink<Event>>,
+    sink: &Links,
     app: &App,
 ) -> AnyElement {
     let theme = app.theme();
@@ -928,7 +954,7 @@ fn section_view(
     }
     let mut task_number = 0;
     for (i, part) in section.parts.iter().enumerate() {
-        let target = sink.clone();
+        let target = sink.events.clone();
         let edit = edit.clone();
         let key = format!("md-{index}-{i}");
         let body = div()
@@ -968,7 +994,7 @@ fn section_view(
                     _ => 14.,
                 }))
                 .font_bold()
-                .child(rich(key, text)),
+                .child(sink.rich(key, text)),
             Part::Prose(text)
                 if text.split_whitespace().all(|word| {
                     word.strip_prefix('#')
@@ -977,12 +1003,12 @@ fn section_view(
             {
                 continue;
             }
-            Part::Prose(text) => body.child(rich(key, text)),
+            Part::Prose(text) => body.child(sink.prose(key, text)),
             Part::Bullet(depth, text) => body
                 .pl(px(
                     16. * f32::from(u8::try_from((*depth).min(8)).unwrap_or(8))
                 ))
-                .child(rich(key, &format!("•  {text}"))),
+                .child(sink.rich(key, &format!("•  {text}"))),
             Part::Code(block) => body.child(markdown::code(&key, block, observer, app)),
             Part::Task(task) => {
                 let key = task_key(index, task_number);
@@ -1001,12 +1027,12 @@ fn entry(
     index: &str,
     grouped: bool,
     cx: &Observer,
-    sink: &std::rc::Rc<EventSink<Event>>,
+    sink: &Links,
     app: &App,
 ) -> AnyElement {
     let theme = app.theme();
     let send = |event: Event| {
-        let sink = sink.clone();
+        let sink = sink.events.clone();
         move |_: &ClickEvent, window: &mut gpui::Window, app: &mut App| {
             sink.send_from(window, app, |_| Some(event.clone()));
         }
@@ -1045,7 +1071,7 @@ fn entry(
                 .when(checked, |s| {
                     s.line_through().text_color(theme.muted_foreground)
                 })
-                .child(rich(format!("title-task-{index}"), &display_title(row))),
+                .child(sink.rich(format!("title-task-{index}"), &display_title(row))),
         )
         .child(cx.observe(Control::new(&id, Role::Row, row.title()).value(row.context.clone())))
         .on_click(send(edit));

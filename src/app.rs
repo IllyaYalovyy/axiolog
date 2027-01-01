@@ -92,7 +92,7 @@ impl Module for JournalModule {
             },
         )?;
         cx.require_service::<ViewRenderers>()?
-            .register(cx, crate::view::JournalView::default())?;
+            .register(cx, crate::view::JournalView::new(&self.0))?;
         cx.document_factory(
             DocumentKind::literal(JOURNAL),
             Rc::new(Factory(book.clone())),
@@ -222,6 +222,7 @@ pub struct Model {
     pub total: usize,
     pub query: String,
     pub draft: String,
+    pub preview: Option<(PathBuf, u16)>,
     pub editing: Option<Edit>,
     pub rows: Rc<Vec<Row>>,
     pub topics: Rc<Vec<Topic>>,
@@ -264,6 +265,13 @@ impl Model {
             Some(Edit::Child(_)) => false,
             None => !quick_task(self.filter, &self.draft),
         }
+    }
+
+    fn search(&mut self, text: &str) {
+        self.focus.1 = true;
+        self.graph.offset = 0;
+        text.clone_into(&mut self.query);
+        self.top += 1;
     }
 
     fn find(&mut self) {
@@ -432,6 +440,19 @@ impl Model {
         }
     }
 
+    fn append_links(&mut self, links: &[String]) {
+        let inline = !self.section_mode()
+            || (!self.draft.contains('\n') && strip_task(&self.draft).is_some());
+        let separator = if inline { " " } else { "\n\n" };
+        if !(self.draft.is_empty() || inline && self.draft.ends_with(' ')) {
+            self.draft.push_str(separator);
+        }
+        self.draft.push_str(&links.join(separator));
+        self.panel = Panel::Closed;
+        self.error = None;
+        self.focus = (self.focus.0 + 1, false);
+    }
+
     fn prepare_save(&mut self) -> Option<Action> {
         let text = self.draft.trim();
         if text.is_empty()
@@ -485,6 +506,9 @@ impl NativeModel for Model {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
+    Attach(Vec<PathBuf>),
+    FileError(String),
+    Preview(Option<(PathBuf, u16)>),
     NewTab,
     Duplicate,
     OpenSection(Row),
@@ -574,7 +598,18 @@ impl Tab {
         let mut m = self.state.borrow_mut();
         m.selection = None;
         let mut action = Action::Read;
+        if matches!(
+            event,
+            Event::Search(_) | Event::Clear | Event::Find | Event::Browse(_)
+        ) {
+            m.preview = None;
+        }
         match event {
+            Event::Preview(image) => return m.preview.clone_from(image),
+            Event::FileError(message) => {
+                m.error = Some(message.clone());
+                return;
+            }
             Event::Draft(text) => {
                 m.focus.1 = false;
                 m.draft.clone_from(text);
@@ -588,12 +623,7 @@ impl Tab {
                 m.lookup.1 = *offset;
                 action = Action::Lookup;
             }
-            Event::Search(text) => {
-                m.focus.1 = true;
-                m.graph.offset = 0;
-                m.query.clone_from(text);
-                m.top += 1;
-            }
+            Event::Search(text) => m.search(text),
             Event::Show(_)
             | Event::NewTab
             | Event::Duplicate
@@ -623,6 +653,7 @@ impl Tab {
                 action = Action::Refresh;
             }
             _ if m.saving => return,
+            Event::Attach(files) => action = Action::Attach(files.clone()),
             Event::Graph(nav) => action = m.navigate(nav),
             Event::Cite(_) => m.change_draft(event),
             Event::StartEdit(row) => {
@@ -667,8 +698,8 @@ impl Tab {
     }
 
     fn submit(&self, m: &mut Model, action: Action) {
-        let lookup = matches!(action, Action::Lookup);
-        if !lookup {
+        let auxiliary = matches!(action, Action::Lookup | Action::Attach(_));
+        if !auxiliary {
             m.generation += 1;
         }
         let writing = matches!(
@@ -678,6 +709,7 @@ impl Tab {
         if writing || matches!(action, Action::Refresh) {
             m.graph = graph::Explorer::default();
         }
+        let attaching = matches!(action, Action::Attach(_));
         let request = Request {
             document: m.document,
             section: m.section.clone(),
@@ -707,8 +739,8 @@ impl Tab {
             .as_ref()
             .is_some_and(|tx| tx.try_send(request).is_ok())
         {
-            m.saving |= writing;
-            m.pending |= !lookup;
+            m.saving |= writing || attaching;
+            m.pending |= !auxiliary;
         } else {
             m.error = Some("Journal worker unavailable. Try Refresh.".to_string());
         }
@@ -736,6 +768,7 @@ fn schedule(text: &mut String, date: chrono::NaiveDate) {
 }
 
 enum Action {
+    Attach(Vec<PathBuf>),
     Inspect(Row, usize),
     Lookup,
     Read,
@@ -761,6 +794,7 @@ struct Request {
 
 #[derive(Default)]
 struct Results {
+    links: Vec<String>,
     renamed: Option<(shortcuts::Target, shortcuts::Target)>,
     total: usize,
     graph: Option<graph::Page>,
@@ -801,6 +835,12 @@ impl Request {
         let (mut focus, offset) = self.graph;
         let mut renamed = None;
         match &self.action {
+            Action::Attach(files) => {
+                return Ok(Results {
+                    links: journal.attach(files)?,
+                    ..Results::default()
+                });
+            }
             Action::Inspect(row, line) => focus = Some(journal.statement_node(row, *line)?),
             Action::Lookup => {
                 return Ok(Results {
@@ -886,12 +926,12 @@ impl Request {
             None
         };
         Ok(Results {
-            graph: None,
             renamed,
             total,
             profile,
             rows,
             topics,
+            ..Results::default()
         })
     }
 
@@ -908,6 +948,14 @@ impl Request {
             && let Some(topics) = results.topics.take()
         {
             model.topics = Rc::new(topics);
+        }
+        if matches!(self.action, Action::Attach(_)) {
+            model.saving = false;
+            match result {
+                Ok(page) => model.append_links(&page.links),
+                Err(error) => model.error = Some(format!("Could not attach files. {error:#}")),
+            }
+            return;
         }
         if matches!(self.action, Action::Lookup) {
             if let Err(err) = result {

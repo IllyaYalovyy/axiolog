@@ -227,7 +227,6 @@ diagram, fact or decision. Click saved text to edit its Markdown source.
 
 - Saved Markdown renders emphasis, inline code, lists, quotes, tables and
   links. Click an HTTP or HTTPS URL or a named Markdown link to open it.
-  Embedded images are not fetched from your notes.
 - Use fenced code with a language name for highlighting. **Copy code**
   copies the contents without the fence. Unrecognized languages and blocks
   over 64 KiB use plain code styling.
@@ -243,6 +242,31 @@ flowchart LR
     Markdown --> Tasks
 ```
 ````
+
+## Attachments
+
+Choose **Attach** in a note or task and select one or more files. Axiolog
+copies them into the vault’s `assets/` directory immediately and appends
+relative Markdown links to your draft. Save the entry as usual.
+
+```markdown
+![Screenshot](../assets/Screenshot.png)
+
+[Review notes](../assets/Review%20notes.pdf)
+```
+
+Click a saved picture to zoom with **−** and **+**. **Fit** resets the view,
+**Open file** uses the desktop viewer and **Close** returns to your notes.
+Task images appear as small thumbnails. Other attachments open directly
+in the desktop app associated with the file.
+
+You can also write local links yourself. Relative paths start in `journal/`.
+Absolute paths and local `file:` URLs work on the same machine. Automatic
+image previews stay inside the vault. Axiolog does not fetch remote images.
+
+Keep `assets/` with `journal/` when moving or backing up your notes. Duplicate
+filenames get a numeric suffix. Canceling a draft or removing a link leaves
+the copied file in place.
 
 ## Tasks
 
@@ -335,8 +359,9 @@ See the [desktop design](designs/RFC-001-desktop-journal.md),
 [knowledge design](designs/RFC-003-knowledge.md),
 [structured tags and editing](designs/RFC-004-knowledge-editor.md),
 [knowledge graph](designs/RFC-005-knowledge-graph.md),
-[quick access and reports](designs/RFC-006-quick-access-and-task-reports.md) and
-[workbench tabs](designs/RFC-007-workbench-tabs.md)
+[quick access and reports](designs/RFC-006-quick-access-and-task-reports.md),
+[workbench tabs](designs/RFC-007-workbench-tabs.md) and
+[attachments](designs/RFC-008-attachments.md)
 for the design decisions.
 Axiolog registers Journal, Tasks and Knowledge as compiled RetroWork modules.
 The [framework assessment](designs/retrowork-assessment.md) covers the integration.
