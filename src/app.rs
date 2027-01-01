@@ -1,4 +1,5 @@
 //! Journal and agenda modules share a single file owner and command destination.
+use std::fmt::Write as _;
 
 pub mod graph;
 use anyhow::{Result, anyhow};
@@ -218,6 +219,7 @@ pub enum Panel {
 pub struct Model {
     pub graph: graph::Explorer,
     pub filter: Filter,
+    pub total: usize,
     pub query: String,
     pub draft: String,
     pub editing: Option<Edit>,
@@ -244,8 +246,10 @@ pub enum Edit {
 }
 
 fn quick_task(filter: Filter, draft: &str) -> bool {
-    matches!(filter, Filter::Open | Filter::Upcoming | Filter::Today)
-        && !draft.contains('\n')
+    matches!(
+        filter,
+        Filter::Open | Filter::Upcoming | Filter::Today | Filter::Active
+    ) && !draft.contains('\n')
         && !draft.starts_with("# ")
         && !draft.starts_with("## ")
 }
@@ -264,7 +268,9 @@ impl Model {
         self.top += 1;
         self.focus = (
             self.focus.0 + 1,
-            filter.knowledge() && self.editing.is_none() && self.draft.is_empty(),
+            (filter.knowledge() || matches!(filter, Filter::Report(..)))
+                && self.editing.is_none()
+                && self.draft.is_empty(),
         );
     }
 
@@ -498,6 +504,7 @@ pub enum Event {
     Cancel,
     Save,
     Check(Row),
+    Progress(Row),
     Convert,
     Schedule(i64),
     Next,
@@ -603,7 +610,10 @@ impl Book {
                 });
             }
             Event::Find => {
-                if m.filter != Filter::Graph {
+                if !matches!(
+                    m.filter,
+                    Filter::Graph | Filter::Report(..) | Filter::Active
+                ) {
                     m.filter = Filter::Journal;
                 }
                 m.top += 1;
@@ -648,13 +658,12 @@ impl Book {
                 m.change_draft(event);
                 return;
             }
-            Event::Check(_) if m.editing.is_some() => {
+            Event::Check(_) | Event::Progress(_) if m.editing.is_some() => {
                 m.error = Some("Finish editing before changing other entries.".into());
                 return;
             }
-            Event::Check(row) => {
-                action = Action::Toggle(row.clone());
-            }
+            Event::Check(row) => action = Action::Toggle(row.clone()),
+            Event::Progress(row) => action = Action::Progress(row.clone()),
             Event::Enter(text) if m.section_mode() => {
                 m.draft.clone_from(text);
                 return;
@@ -672,7 +681,10 @@ impl Book {
         if !lookup {
             m.generation += 1;
         }
-        let writing = matches!(action, Action::Toggle(_) | Action::Save(..));
+        let writing = matches!(
+            action,
+            Action::Toggle(_) | Action::Progress(_) | Action::Save(..)
+        );
         if writing || matches!(action, Action::Refresh) {
             m.graph = graph::Explorer::default();
         }
@@ -736,6 +748,7 @@ enum Action {
     Extend,
     Refresh,
     Toggle(Row),
+    Progress(Row),
     Save(Option<Edit>, String),
 }
 struct Request {
@@ -751,6 +764,7 @@ struct Request {
 
 #[derive(Default)]
 struct Results {
+    total: usize,
     graph: Option<graph::Page>,
     profile: Option<Profile>,
     rows: Vec<Row>,
@@ -784,7 +798,8 @@ impl Request {
                 });
             }
             Action::Refresh => journal.refresh()?,
-            Action::Toggle(row) => journal.toggle(row)?,
+            Action::Toggle(row) => journal.toggle_on(row, today)?,
+            Action::Progress(row) => journal.progress(row, today)?,
             Action::Save(Some(Edit::Replace(row)), text) => journal.edit(row, text)?,
             Action::Save(Some(Edit::Child(row)), text) => journal.add_child(row, text)?,
 
@@ -799,6 +814,13 @@ impl Request {
                         Filter::Upcoming => schedule(&mut entry, today + chrono::Duration::days(1)),
                         _ => {}
                     }
+                }
+                if self.filter == Filter::Active
+                    && quick_task(self.filter, text)
+                    && entry.trim_start_matches("- ").starts_with("[ ] ")
+                    && !entry.contains(" started:: ")
+                {
+                    let _ = write!(entry, " started:: {today}");
                 }
                 journal.append(today, &entry)?;
             }
@@ -817,7 +839,14 @@ impl Request {
                 ..Results::default()
             });
         }
-        let rows = journal.page(self.filter, &self.query, today, self.offset, self.limit + 1)?;
+        let (rows, total) = if matches!(self.filter, Filter::Report(..)) {
+            journal.page_with_total(self.filter, &self.query, today, self.offset, self.limit + 1)?
+        } else {
+            (
+                journal.page(self.filter, &self.query, today, self.offset, self.limit + 1)?,
+                0,
+            )
+        };
         let profile = if self.filter.knowledge()
             && let [name] = search_tags(&self.query).as_slice()
         {
@@ -827,6 +856,7 @@ impl Request {
         };
         Ok(Results {
             graph: None,
+            total,
             profile,
             rows,
             topics,
@@ -849,7 +879,10 @@ impl Request {
         if self.generation == model.generation {
             model.pending = false;
         }
-        if matches!(self.action, Action::Save(..) | Action::Toggle(_)) {
+        if matches!(
+            self.action,
+            Action::Save(..) | Action::Toggle(_) | Action::Progress(_)
+        ) {
             model.saving = false;
         }
         if result.is_ok()
@@ -864,6 +897,7 @@ impl Request {
         match result {
             Ok(Results {
                 mut rows,
+                total,
                 profile,
                 graph,
                 ..
@@ -872,6 +906,7 @@ impl Request {
                     model.graph.focus = page.selected.as_ref().map(|s| s.id);
                     model.graph.page = Rc::new(page);
                 }
+                model.total = total;
                 model.profile = profile.map(Rc::new);
                 model.next_offset = (rows.len() > self.limit).then_some(self.offset + self.limit);
                 rows.truncate(self.limit);

@@ -15,14 +15,16 @@ fn completing_an_older_task_survives_a_rebuild() -> anyhow::Result<()> {
     let tasks = journal.rows(Filter::Today, "", today)?;
     assert_eq!(tasks.len(), 1);
     assert_eq!(tasks[0].context, "Juniper meeting");
-    journal.toggle(&tasks[0])?;
+    journal.toggle_on(&tasks[0], today)?;
     drop(journal);
     let journal = Journal::open(root.path())?;
     assert_eq!(journal.rows(Filter::Today, "", today)?, vec![]);
     assert_eq!(journal.rows(Filter::Done, "juniper costs", today)?.len(), 1);
     let saved = fs::read_to_string(root.path().join("journal/2026-12-30.md"))?;
     assert!(saved.starts_with("# December 30, 2026\n\n## "));
-    assert!(saved.ends_with("\n\nJuniper meeting\n  - [x] Review costs scheduled:: 2026-12-31\n"));
+    assert!(saved.ends_with(
+        "\n\nJuniper meeting\n  - [x] Review costs scheduled:: 2026-12-31 completed:: 2026-12-31\n"
+    ));
     Ok(())
 }
 
@@ -37,10 +39,14 @@ fn edits_are_local_and_reject_stale_rows() -> anyhow::Result<()> {
     let mut journal = Journal::open(root.path())?;
     let tasks = journal.rows(Filter::Open, "cafe rés", day)?;
     assert_eq!(tasks.len(), 1);
-    journal.toggle(&tasks[0])?;
+    journal.toggle_on(&tasks[0], day)?;
     assert_eq!(
         fs::read_to_string(&path)?,
-        original.replacen("[ ]", "[x]", 1)
+        original.replacen(
+            "[ ] send résumé",
+            "[x] send résumé completed:: 2026-05-01",
+            1
+        )
     );
     let task = &journal.rows(Filter::Done, "", day)?[0];
     fs::write(&path, "external edit")?;
@@ -109,10 +115,10 @@ fn capture_writes_sections_and_searches_across_paragraphs() -> anyhow::Result<()
     assert_eq!(book.rows(Filter::Journal, "thought costs", day)?.len(), 0);
     let tasks = book.rows(Filter::Open, "Juniper costs", day)?;
     assert_eq!(tasks[0].context, "Juniper › Decision");
-    book.toggle(&tasks[0])?;
+    book.toggle_on(&tasks[0], day)?;
     assert_eq!(
         fs::read_to_string(dir.path().join("journal/2026-04-01.md"))?,
-        data.replace("[ ]", "[x]")
+        data.replace("[ ] Check costs", "[x] Check costs completed:: 2026-04-01")
     );
     Ok(())
 }

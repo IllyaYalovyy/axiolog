@@ -257,7 +257,10 @@ fn enter_writes_paragraphs_and_control_enter_starts_a_fresh_section(cx: &mut Tes
         .join(format!("journal/{}.md", chrono::Local::now().date_naive()));
     let md = fs::read_to_string(file).unwrap();
     assert_eq!(md.matches(" — Trip").count(), 2);
-    assert!(md.contains("A quiet morning.\n\n### Plans\n- [x] Visit museum\nBring camera."));
+    assert!(md.contains(&format!(
+        "A quiet morning.\n\n### Plans\n- [x] Visit museum completed:: {}\nBring camera.",
+        chrono::Local::now().date_naive()
+    )));
     assert!(md.contains("[Continued from "));
     assert!(md.ends_with("\n\nLater on.\n"));
     ui.click("doc.source-0-0");
@@ -610,5 +613,42 @@ fn filter_graph_types_and_retrace_search(cx: &mut TestAppContext) {
     ui.wait(|s| {
         s.find("doc.graph-node-0")
             .is_some_and(|n| n.label == "Missing")
+    });
+}
+
+#[gpui::test]
+fn start_pause_complete_and_review_the_month(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ui = launch(cx, dir.path());
+    ui.wait(|s| s.find("doc.entry").is_some_and(|n| n.focused));
+    ui.enter("## Setup\n#project=a\n- [ ] Prepare accounts");
+    ui.wait(|s| s.find("doc.progress-0").is_some());
+    ui.click("doc.progress-0");
+    ui.wait(|s| s.find("doc.progress-0").is_some_and(|n| n.label == "Pause"));
+    ui.click("doc.active");
+    ui.wait(|s| s.find("doc.check-0").is_some());
+    ui.click("doc.progress-0");
+    ui.wait(|s| s.find("doc.check-0").is_none());
+    ui.click("doc.open");
+    ui.wait(|s| s.find("doc.check-0").is_some());
+    ui.click("doc.check-0");
+    ui.wait(|s| s.find("doc.check-0").is_none());
+    ui.click("doc.reports");
+    ui.click("doc.this-month");
+    ui.wait(|s| {
+        s.find("doc.report-0")
+            .is_some_and(|n| n.label == "Prepare accounts")
+    });
+    ui.click("doc.report-completed");
+    ui.wait(|s| {
+        s.find("doc.report-0").is_some()
+            && s.find("doc.report-completed").is_some_and(|n| n.selected)
+    });
+    ui.click("doc.query");
+    ui.cx.simulate_input(ui.window, "#project=b");
+    ui.wait(|s| {
+        s.find("doc.report-0").is_none()
+            && s.find("doc.report-count")
+                .is_some_and(|n| n.label == "0 tasks")
     });
 }

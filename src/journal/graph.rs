@@ -153,10 +153,11 @@ fn tagged(db: &Connection, src: i64, labels: &[String]) -> Result<()> {
 
 pub(super) fn index(db: &Connection, block: i64, row: &Row, parent: Option<i64>) -> Result<i64> {
     let kind = if row.done.is_some() { "Task" } else { "Record" };
+    let display = row.task_title();
     let body = row.section.as_ref().map_or_else(
         || {
             if row.facts.is_empty() {
-                row.title()
+                display.as_str()
             } else {
                 ""
             }
@@ -164,7 +165,7 @@ pub(super) fn index(db: &Connection, block: i64, row: &Row, parent: Option<i64>)
         |s| s.prose.as_str(),
     );
     let title = row.section.as_ref().map_or_else(
-        || row.title(),
+        || display.as_str(),
         |s| {
             if s.heading.is_empty() {
                 body.lines()

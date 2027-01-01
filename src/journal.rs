@@ -1,6 +1,8 @@
 //! The journal files are authoritative. Row numbers are valid only for the
 //! snapshot that produced them, including when a task appears in another view.
 
+mod reports;
+pub use reports::{Period, Report};
 mod graph;
 pub use graph::{GraphHit, GraphNode};
 mod knowledge;
@@ -35,6 +37,8 @@ pub enum Filter {
     Decisions,
     RelatedTasks,
     Open,
+    Active,
+    Report(Report, Period),
     Today,
     Upcoming,
     Overdue,
@@ -157,6 +161,9 @@ impl Journal {
             "PRAGMA foreign_keys = ON; CREATE VIRTUAL TABLE search USING fts5(body, context, day UNINDEXED);
              CREATE TABLE blocks(id INTEGER PRIMARY KEY, day TEXT, line INTEGER,
                 root INTEGER, visible INTEGER, done INTEGER, scheduled TEXT, due TEXT, facts INTEGER, decisions INTEGER, profile TEXT);
+             CREATE TABLE activity(block INTEGER REFERENCES blocks(id) ON DELETE CASCADE,kind TEXT,start TEXT,stop TEXT);
+             CREATE INDEX by_owner ON activity(block);
+             CREATE INDEX by_activity ON activity(kind,start,stop);
              CREATE INDEX profiles ON blocks(profile, day DESC, line DESC) WHERE profile IS NOT NULL;
              CREATE TABLE tags(block INTEGER REFERENCES blocks(id) ON DELETE CASCADE, name TEXT, record INTEGER, task INTEGER, PRIMARY KEY(block,name));
              CREATE TABLE topics(name TEXT PRIMARY KEY, records INTEGER, tasks INTEGER, uses INTEGER);
@@ -288,6 +295,12 @@ impl Journal {
     /// # Errors
     /// Rejects stale rows, invalid edits and failed writes.
     pub fn edit(&mut self, row: &Row, text: &str) -> Result<()> {
+        if let (Some(old), (Some(new), title)) = (row.done, task(text))
+            && old != new
+            && row.title() == title
+        {
+            return self.toggle(row);
+        }
         self.update(row, text, false)
     }
 
@@ -325,7 +338,8 @@ impl Journal {
                 sections::check_append(&source[start..section.end])?;
                 source.insert_str(section.end, &format!("{newline}- {text}"));
             } else {
-                let replacement = sections::serialize(&section.time, text, newline)?;
+                let mut replacement = sections::serialize(&section.time, text, newline)?;
+                reports::stamp_edits(row, &mut replacement, chrono::Local::now().date_naive());
                 source.replace_range(start..section.end, &replacement);
             }
             return self.write(row.day, source);
@@ -366,12 +380,7 @@ impl Journal {
     /// # Errors
     /// Rejects notes and propagates edit failures.
     pub fn toggle(&mut self, row: &Row) -> Result<()> {
-        let marker = if row.done.context("Not a task")? {
-            "[ ]"
-        } else {
-            "[x]"
-        };
-        self.edit(row, &format!("{marker} {}", row.title()))
+        self.toggle_on(row, chrono::Local::now().date_naive())
     }
 
     fn write(&mut self, day: NaiveDate, source: String) -> Result<()> {
@@ -491,6 +500,35 @@ impl Journal {
         offset: usize,
         limit: usize,
     ) -> Result<Vec<Row>> {
+        Ok(self
+            .query_page(filter, query, today, offset, limit, false)?
+            .0)
+    }
+
+    /// Page of matches and a count across all pages.
+    ///
+    /// # Errors
+    /// Returns query and row decoding errors.
+    pub fn page_with_total(
+        &self,
+        filter: Filter,
+        query: &str,
+        today: NaiveDate,
+        offset: usize,
+        limit: usize,
+    ) -> Result<(Vec<Row>, usize)> {
+        self.query_page(filter, query, today, offset, limit, true)
+    }
+
+    fn query_page(
+        &self,
+        filter: Filter,
+        query: &str,
+        today: NaiveDate,
+        offset: usize,
+        limit: usize,
+        count: bool,
+    ) -> Result<(Vec<Row>, usize)> {
         let (query, labels, untagged) = knowledge::query(query);
         let mentions = filter == Filter::Mentions;
         let mut terms = query
@@ -501,7 +539,7 @@ impl Journal {
             .join(" AND ");
         if mentions {
             if labels.is_empty() {
-                return Ok(Vec::new());
+                return Ok((Vec::new(), 0));
             }
             for label in &labels {
                 if !terms.is_empty() {
@@ -520,6 +558,7 @@ impl Journal {
             Filter::Decisions => "visible AND decisions > 0",
             Filter::RelatedTasks => "done IS NOT NULL",
             Filter::Day(_) => "visible AND b.day = ?1",
+            Filter::Active | Filter::Report(..) => "1",
             Filter::Open => "done = 0",
             Filter::Done => "done = 1",
             Filter::Today => "done = 0 AND (scheduled <= ?1 OR due <= ?1)",
@@ -553,15 +592,20 @@ impl Journal {
             constraints.push_str(&filters.join(" AND "));
             constraints.push(')');
         }
+        let join = reports::join(filter, today);
+        let order = if join.is_empty() { order } else { "stamp," };
+        let total = if count { "count(*) OVER()" } else { "0" };
         let sql = format!(
-            "SELECT b.day,line
-            FROM blocks b JOIN search ON search.rowid=b.id WHERE {predicate} {constraints} {search}
+            "SELECT b.day,line,{total}
+            FROM blocks b JOIN search ON search.rowid=b.id {join} WHERE {predicate} {constraints} {search}
             ORDER BY {order} b.day DESC,root DESC,line LIMIT ?3 OFFSET ?4"
         );
         let mut stmt = self.index.prepare(&sql)?;
         let mut results = stmt.query(args.as_slice())?;
         let mut matches = Vec::new();
+        let mut total = 0;
         while let Some(r) = results.next()? {
+            total = r.get(2)?;
             let day = r.get::<_, String>(0)?.parse()?;
             let line: usize = r.get(1)?;
             let mut row = self
@@ -577,7 +621,13 @@ impl Journal {
             }
             matches.push(row);
         }
-        Ok(matches)
+        if count && matches.is_empty() && (offset > 0 || limit == 0) {
+            let sql = format!(
+                "SELECT count(*) FROM blocks b JOIN search ON search.rowid=b.id {join} WHERE {predicate} {constraints} {search} AND ?3>=0 AND ?4>=0"
+            );
+            total = self.index.query_row(&sql, args.as_slice(), |r| r.get(0))?;
+        }
+        Ok((matches, total))
     }
 }
 
@@ -612,6 +662,7 @@ fn index_day(db: &Connection, day: &str, rows: &BTreeMap<usize, Row>) -> Result<
             knowledge::profile_name(row)
         ])?;
         let id = db.last_insert_rowid();
+        reports::index(db, id, row)?;
         let node = graph::index(db, id, row, parent)?;
         if row.section.is_some() {
             parent = Some(node);

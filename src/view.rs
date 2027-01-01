@@ -3,6 +3,7 @@
 mod graph;
 mod knowledge;
 mod markdown;
+mod reports;
 use axiolog::{Filter, Part, Row, Section};
 use chrono::Local;
 use gpui::base::StyledExt as _;
@@ -302,7 +303,12 @@ impl ViewRenderer for JournalView {
                             .px_5()
                             .pt_3()
                             .child(
-                                if model.filter.knowledge()
+                                if let Filter::Report(kind, period) = model.filter
+                                    && model.draft.is_empty()
+                                    && model.editing.is_none()
+                                {
+                                    reports::header(model, kind, period, cx)
+                                } else if model.filter.knowledge()
                                     && model.draft.is_empty()
                                     && model.editing.is_none()
                                 {
@@ -333,6 +339,7 @@ fn navigation(model: &Model, cx: &View<'_>) -> AnyElement {
             IconName::Library,
         ),
         ("open", "All open", Filter::Open, IconName::ListChecks),
+        ("active", "In progress", Filter::Active, IconName::Play),
         ("today", "Today", Filter::Today, IconName::CalendarCheck),
         (
             "upcoming",
@@ -342,6 +349,12 @@ fn navigation(model: &Model, cx: &View<'_>) -> AnyElement {
         ),
         ("overdue", "Overdue", Filter::Overdue, IconName::Clock),
         ("done", "Completed", Filter::Done, IconName::CircleCheck),
+        (
+            "reports",
+            "Task reports",
+            Filter::Report(axiolog::Report::Worked, axiolog::Period::Month(-1)),
+            IconName::ChartColumn,
+        ),
     ];
     let mut rail = div()
         .w(px(192.))
@@ -366,8 +379,12 @@ fn navigation(model: &Model, cx: &View<'_>) -> AnyElement {
                     .child("TASKS"),
             );
         }
-        let selected =
-            model.filter == filter || (filter == Filter::Knowledge && model.filter.knowledge());
+        let selected = model.filter == filter
+            || (filter == Filter::Knowledge && model.filter.knowledge())
+            || matches!(
+                (model.filter, filter),
+                (Filter::Report(..), Filter::Report(..))
+            );
         rail = rail.child(
             div()
                 .id(id)
@@ -403,6 +420,7 @@ fn capture_hint(model: &Model) -> &'static str {
         return "Enter to save";
     }
     match model.filter {
+        Filter::Active => "Enter to start a task",
         Filter::Open => "Enter to add an open task",
         Filter::Today => "Enter to plan a task for today",
         Filter::Upcoming => "Enter to plan a task for tomorrow",
@@ -438,6 +456,8 @@ fn view_title(filter: Filter) -> &'static str {
         | Filter::FactsOnly
         | Filter::Decisions
         | Filter::RelatedTasks => "Knowledge base",
+        Filter::Active => "In progress",
+        Filter::Report(..) => "Task reports",
         Filter::Open => "Open tasks",
         Filter::Today => "Today",
         Filter::Upcoming => "Upcoming",
@@ -600,6 +620,27 @@ fn composer(model: &Model, fields: &Fields, cx: &View<'_>) -> AnyElement {
         .into_any_element()
 }
 
+fn empty_message(model: &Model) -> &'static str {
+    if model.pending {
+        "Loading journal…"
+    } else if model.filter == Filter::Mentions {
+        "No additional mentions found. Select a tag to look for matching text."
+    } else if matches!(
+        model.filter,
+        Filter::Facts | Filter::FactsOnly | Filter::Decisions
+    ) {
+        "No facts or decisions in these records."
+    } else if model.filter == Filter::Knowledge && model.query.is_empty() {
+        "Write a journal entry to start your knowledge base."
+    } else if !model.query.is_empty() {
+        "No matching entries."
+    } else if model.filter == Filter::Journal {
+        "Your journal is empty. Write your first note above."
+    } else {
+        "No tasks in this view."
+    }
+}
+
 fn stream(model: &Model, fields: &mut Fields, cx: &View<'_>) -> AnyElement {
     let theme = cx.app.theme();
     let state = &fields.list;
@@ -618,24 +659,7 @@ fn stream(model: &Model, fields: &mut Fields, cx: &View<'_>) -> AnyElement {
         fields.last_rows = rows;
     }
     if count == 0 {
-        let message = if model.pending {
-            "Loading journal…"
-        } else if model.filter == Filter::Mentions {
-            "No additional mentions found. Select a tag to look for matching text."
-        } else if matches!(
-            model.filter,
-            Filter::Facts | Filter::FactsOnly | Filter::Decisions
-        ) {
-            "No facts or decisions in these records."
-        } else if model.filter == Filter::Knowledge && model.query.is_empty() {
-            "Write a journal entry to start your knowledge base."
-        } else if !model.query.is_empty() {
-            "No matching entries."
-        } else if model.filter == Filter::Journal {
-            "Your journal is empty. Write your first note above."
-        } else {
-            "No tasks in this view."
-        };
+        let message = empty_message(model);
         return div()
             .py_6()
             .text_color(theme.muted_foreground)
@@ -658,6 +682,9 @@ fn stream(model: &Model, fields: &mut Fields, cx: &View<'_>) -> AnyElement {
     list(state.clone(), move |index, _, app| {
         let row = &items[index];
         let theme = app.theme();
+        if matches!(filter, Filter::Report(..)) {
+            return reports::item(row, index, filter, &observer, &sink, app);
+        }
         div()
             .when(index == 0 || items[index - 1].day != row.day, |s| {
                 s.child(
@@ -711,9 +738,11 @@ fn section_action(
     sink: &std::rc::Rc<EventSink<Event>>,
 ) -> AnyElement {
     let target = sink.clone();
-    let icon = match event {
+    let icon = match &event {
         Event::Continue(_) => IconName::CornerDownRight,
         Event::Classify(_) => IconName::Tags,
+        Event::Progress(row) if row.started().is_some() => IconName::Pause,
+        Event::Progress(_) => IconName::Play,
         _ => IconName::BookOpen,
     };
     div()
@@ -974,6 +1003,19 @@ fn entry(
             s.child(knowledge::badges(&labels, index, task, cx, sink, app))
         })
         .when(task, |s| s.children(dates(row, app)))
+        .when(task && !checked, |s| {
+            s.child(section_action(
+                format!("progress-{index}"),
+                if row.started().is_some() {
+                    "Pause"
+                } else {
+                    "Start"
+                },
+                Event::Progress(row.clone()),
+                cx,
+                sink,
+            ))
+        })
         .when(!grouped, |s| {
             let day = format!("day-{index}");
             s.child(
@@ -1045,7 +1087,7 @@ fn marker<F: Fn(&ClickEvent, &mut gpui::Window, &mut App) + 'static>(
 }
 
 fn display_title(row: &Row) -> String {
-    let mut title = row.title().to_owned();
+    let mut title = row.task_title();
     while let Some((before, word)) = title.rsplit_once(' ') {
         if !word
             .strip_prefix('#')

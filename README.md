@@ -206,6 +206,40 @@ flowchart LR
 - Task search includes the section title or first prose line, subheadings
   and parent bullets. Click **Journal** beside a task to see its day.
 
+### In progress and task reports
+
+Choose **Start** on an open task to put it in **In progress**. **Pause**
+returns it to the backlog. Checking the box completes it. Reopening keeps
+the previous completion in its history. You can also capture a single task
+directly in **In progress** to start it today.
+
+Open **Task reports**, pick a report and choose a calendar month or quarter.
+**Previous** and **Next** move one period at a time. Search within the
+report by text or tags such as `#project=a #client=b`. **Source** opens the
+original task for editing.
+
+| Question | Report and period | Included tasks |
+|---|---|---|
+| What was in progress last month? | In progress · Last month | Work intervals overlapping the month, including the day work stopped |
+| What did I finish last month? | Completed · Last month | Tasks completed then, even if later reopened |
+| What is planned for next quarter? | Planned · Next quarter | Currently open tasks with a scheduled date in that quarter |
+
+Each task counts once. The date column shows matching activity clipped to
+the period. The plan reflects current schedules. A deadline alone does
+not put a task in the plan.
+
+```markdown
+- [x] Review migration started:: 2026-11-26 paused:: 2026-12-02 started:: 2026-12-09 completed:: 2026-12-10
+- [ ] Prepare rollout scheduled:: 2027-01-14
+```
+
+The buttons append dated properties to the Markdown checkbox. Reopening
+adds `reopened:: YYYY-MM-DD`. Axiolog also dates an existing checkbox
+flipped in the editor when its text is unchanged and uniquely identifiable.
+When editing externally, include the dates yourself. Older undated checkmarks
+remain in **Completed**. Reports never assume that the note date was the
+completion date. Removing a task or its properties removes that history.
+
 ## Files and dates
 
 ```markdown
