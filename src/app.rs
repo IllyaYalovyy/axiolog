@@ -2,6 +2,7 @@
 use std::fmt::Write as _;
 
 pub mod graph;
+pub mod shortcuts;
 use anyhow::{Result, anyhow};
 use axiolog::{Filter, Journal, Profile, Row, Topic, search_tags};
 use chrono::Local;
@@ -217,6 +218,8 @@ pub enum Panel {
 
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Model {
+    pub shortcuts: Vec<shortcuts::Shortcut>,
+    pub naming: Option<shortcuts::Shortcut>,
     pub graph: graph::Explorer,
     pub filter: Filter,
     pub total: usize,
@@ -263,7 +266,19 @@ impl Model {
         }
     }
 
+    fn find(&mut self) {
+        if !matches!(
+            self.filter,
+            Filter::Graph | Filter::Report(..) | Filter::Active
+        ) {
+            self.filter = Filter::Journal;
+        }
+        self.top += 1;
+        self.focus = (self.focus.0 + 1, true);
+    }
+
     fn browse(&mut self, filter: Filter) {
+        self.naming = None;
         self.filter = filter;
         self.top += 1;
         self.focus = (
@@ -477,6 +492,7 @@ impl NativeModel for Model {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
+    Shortcut(shortcuts::Command),
     Graph(graph::Navigate),
     AddAnchor(Row, usize),
     Cite(String),
@@ -514,32 +530,6 @@ struct Book {
     state: RefCell<Model>,
     sender: RefCell<Option<mpsc::SyncSender<Request>>>,
     worker: RefCell<Option<thread::JoinHandle<()>>>,
-}
-
-impl SessionState for Book {
-    fn save(&self) -> serde_json::Value {
-        let name = match self.state.borrow().filter {
-            Filter::Open => "open",
-            Filter::Today => "today",
-            Filter::Upcoming => "upcoming",
-            Filter::Overdue => "overdue",
-            Filter::Done => "done",
-            _ => "journal",
-        };
-        serde_json::Value::from(name)
-    }
-    fn restore(&self, saved: &serde_json::Value, reopen: bool, _: &mut CommandContext<'_>) {
-        if reopen {
-            self.state.borrow_mut().filter = match saved.as_str() {
-                Some("open") => Filter::Open,
-                Some("today") => Filter::Today,
-                Some("upcoming") => Filter::Upcoming,
-                Some("overdue") => Filter::Overdue,
-                Some("done") => Filter::Done,
-                _ => Filter::Journal,
-            };
-        }
-    }
 }
 
 impl ModuleResource for Book {
@@ -609,15 +599,12 @@ impl Book {
                     Filter::Knowledge
                 });
             }
-            Event::Find => {
-                if !matches!(
-                    m.filter,
-                    Filter::Graph | Filter::Report(..) | Filter::Active
-                ) {
-                    m.filter = Filter::Journal;
-                }
-                m.top += 1;
-                m.focus = (m.focus.0 + 1, true);
+            Event::Find => m.find(),
+            Event::Shortcut(cmd) => {
+                let Some(next) = m.shortcut(cmd) else {
+                    return;
+                };
+                action = next;
             }
             Event::Next if m.pending || m.next_offset.is_none() => return,
             Event::Next => action = Action::Extend,
@@ -764,6 +751,7 @@ struct Request {
 
 #[derive(Default)]
 struct Results {
+    renamed: Option<(shortcuts::Target, shortcuts::Target)>,
     total: usize,
     graph: Option<graph::Page>,
     profile: Option<Profile>,
@@ -779,6 +767,7 @@ impl Request {
     fn run(&self, journal: &mut Journal) -> Result<Results> {
         let today = Local::now().date_naive();
         let (mut focus, offset) = self.graph;
+        let mut renamed = None;
         match &self.action {
             Action::Inspect(row, line) => focus = Some(journal.statement_node(row, *line)?),
             Action::Lookup => {
@@ -800,7 +789,10 @@ impl Request {
             Action::Refresh => journal.refresh()?,
             Action::Toggle(row) => journal.toggle_on(row, today)?,
             Action::Progress(row) => journal.progress(row, today)?,
-            Action::Save(Some(Edit::Replace(row)), text) => journal.edit(row, text)?,
+            Action::Save(Some(Edit::Replace(row)), text) => {
+                journal.edit(row, text)?;
+                renamed = shortcuts::retarget(journal, row);
+            }
             Action::Save(Some(Edit::Child(row)), text) => journal.add_child(row, text)?,
 
             Action::Save(None, text) => {
@@ -835,6 +827,7 @@ impl Request {
         if self.filter == Filter::Graph {
             return Ok(Results {
                 graph: Some(graph::Page::load(journal, focus, &self.query, offset)?),
+                renamed,
                 topics,
                 ..Results::default()
             });
@@ -856,6 +849,7 @@ impl Request {
         };
         Ok(Results {
             graph: None,
+            renamed,
             total,
             profile,
             rows,
@@ -864,6 +858,15 @@ impl Request {
     }
 
     fn finish(self, model: &mut Model, mut result: Result<Results>) {
+        if let Ok(results) = &result
+            && let Some((before, after)) = &results.renamed
+        {
+            for pin in model.shortcuts.iter_mut().chain(model.naming.iter_mut()) {
+                if &pin.target == before {
+                    pin.target.clone_from(after);
+                }
+            }
+        }
         if self.lookup == model.lookup
             && let Ok(results) = &mut result
             && let Some(topics) = results.topics.take()
@@ -917,7 +920,14 @@ impl Request {
                 }
                 model.error = None;
             }
-            Err(e) => model.error = Some(format!("{e:#}")),
+            Err(e) => {
+                if matches!(self.action, Action::Follow(..)) && self.generation == model.generation
+                {
+                    model.rows = Rc::default();
+                    model.next_offset = None;
+                }
+                model.error = Some(format!("{e:#}"));
+            }
             _ => {}
         }
     }

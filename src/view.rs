@@ -4,6 +4,8 @@ mod graph;
 mod knowledge;
 mod markdown;
 mod reports;
+mod shortcuts;
+use crate::app::shortcuts::{Command, Shortcut, Target};
 use axiolog::{Filter, Part, Row, Section};
 use chrono::Local;
 use gpui::base::StyledExt as _;
@@ -39,7 +41,8 @@ struct Fields {
     multiline: bool,
     search: Entity<InputState>,
     tags: Entity<InputState>,
-    _subscriptions: [Subscription; 3],
+    pin: Entity<InputState>,
+    _subscriptions: [Subscription; 4],
     focus: u64,
     document: u64,
     list: ListState,
@@ -63,6 +66,22 @@ impl Fields {
         let search = cx
             .app
             .new(|app| InputState::new(cx.window, app).placeholder("Search   Ctrl+K"));
+        let pin = cx
+            .app
+            .new(|app| InputState::new(cx.window, app).placeholder("Shortcut name"));
+        let update = cx.sink("pin-name");
+        let name = cx.window.subscribe(
+            &pin,
+            cx.app,
+            move |input, event: &InputEvent, window, app| {
+                let cmd = match event {
+                    InputEvent::Change => Command::Rename(input.read(app).value().to_string()),
+                    InputEvent::PressEnter { .. } => Command::Save,
+                    _ => return,
+                };
+                update.send(Event::Shortcut(cmd), window, app);
+            },
+        );
         let update = cx.sink("entry");
         let edit = cx.window.subscribe(
             &draft,
@@ -125,7 +144,8 @@ impl Fields {
             multiline: true,
             search,
             tags,
-            _subscriptions: [edit, find, lookup],
+            pin,
+            _subscriptions: [edit, find, lookup, name],
             focus: 0,
             document,
             list: ListState::new(0, ListAlignment::Top, px(120.)),
@@ -154,7 +174,13 @@ impl Fields {
         }
         if self.focus != model.focus.0 || cx.take_keyboard() {
             self.focus = model.focus.0;
-            if model.focus.1 {
+            if let Some(pin) = &model.naming {
+                self.pin.update(cx.app, |input, app| {
+                    input.set_value(pin.name.clone(), cx.window, app);
+                    input.focus(cx.window, app);
+                    input.set_selected_range(0..pin.name.len(), app);
+                });
+            } else if model.focus.1 {
                 self.search
                     .update(cx.app, |field, app| field.focus(cx.window, app));
             } else {
@@ -286,7 +312,14 @@ impl ViewRenderer for JournalView {
                         "query",
                         "Search",
                     )))
-                    .child(button(cx, "refresh", "Refresh", Event::Refresh, false)),
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .children(shortcuts::pin_view(model, cx))
+                            .child(button(cx, "refresh", "Refresh", Event::Refresh, false)),
+                    ),
             )
             .child(
                 div()
@@ -302,6 +335,9 @@ impl ViewRenderer for JournalView {
                             .flex_col()
                             .px_5()
                             .pt_3()
+                            .when(model.naming.is_some(), |s| {
+                                s.child(shortcuts::name_field(&fields.pin, cx))
+                            })
                             .child(
                                 if let Filter::Report(kind, period) = model.filter
                                     && model.draft.is_empty()
@@ -357,7 +393,9 @@ fn navigation(model: &Model, cx: &View<'_>) -> AnyElement {
         ),
     ];
     let mut rail = div()
-        .w(px(192.))
+        .id("navigation")
+        .overflow_y_scroll()
+        .w(px(204.))
         .flex_shrink_0()
         .flex()
         .flex_col()
@@ -389,11 +427,12 @@ fn navigation(model: &Model, cx: &View<'_>) -> AnyElement {
             div()
                 .id(id)
                 .relative()
+                .flex_none()
                 .rounded_md()
                 .flex()
                 .items_center()
                 .px_3()
-                .py_2()
+                .py(px(7.))
                 .gap_2()
                 .cursor_pointer()
                 .when(selected, |s| {
@@ -409,7 +448,7 @@ fn navigation(model: &Model, cx: &View<'_>) -> AnyElement {
                 ),
         );
     }
-    rail.into_any_element()
+    rail.child(shortcuts::list(model, cx)).into_any_element()
 }
 
 fn capture_hint(model: &Model) -> &'static str {
@@ -741,6 +780,7 @@ fn section_action(
     let icon = match &event {
         Event::Continue(_) => IconName::CornerDownRight,
         Event::Classify(_) => IconName::Tags,
+        Event::Shortcut(_) => IconName::Pin,
         Event::Progress(row) if row.started().is_some() => IconName::Pause,
         Event::Progress(_) => IconName::Play,
         _ => IconName::BookOpen,
@@ -842,6 +882,16 @@ fn section_header(
                 .items_center()
                 .gap_2()
                 .child(heading)
+                .child(section_action(
+                    format!("pin-{index}"),
+                    "Pin",
+                    Event::Shortcut(Command::Name(Shortcut {
+                        name: row.title().chars().take(70).collect(),
+                        target: Target::Section(row.day, section.anchor.clone()),
+                    })),
+                    observer,
+                    sink,
+                ))
                 .child(section_action(id, "Continue", resume, observer, sink)),
         )
 }
@@ -1108,12 +1158,17 @@ fn display_title(row: &Row) -> String {
 }
 
 fn dates(row: &Row, app: &App) -> Option<gpui::Div> {
-    if row.scheduled.is_none() && row.due.is_none() {
+    let started = row.started();
+    if row.scheduled.is_none() && row.due.is_none() && started.is_none() {
         return None;
     }
     let theme = app.theme();
     let mut badges = div().flex().flex_wrap().gap_2().mt_1();
-    for (kind, date) in [("Planned", row.scheduled), ("Due", row.due)] {
+    for (kind, date) in [
+        ("Started", started),
+        ("Planned", row.scheduled),
+        ("Due", row.due),
+    ] {
         if let Some(day) = date {
             let late = kind == "Due" && day < Local::now().date_naive() && row.done == Some(false);
             badges = badges.child(

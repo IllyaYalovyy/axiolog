@@ -44,6 +44,31 @@ indents by two spaces and **Shift+Tab** outdents.
 - **Ctrl+R** reloads external changes. If a save conflicts, copy the draft,
   cancel the edit, refresh and reopen the updated entry.
 
+## Quick access
+
+Use **Pin** beside a section heading to keep its source one click away.
+Use **Pin view** above the results to save a live search, task list or
+report. Give the shortcut a short name and press **Enter** or **Save pin**.
+
+| Shortcut | What to pin |
+|---|---|
+| Onboarding steps | The journal section with the checklist |
+| Project A repos | A Knowledge base search for `#project=a #repo` |
+| Client B contacts | A Knowledge base search for `#client=b #contact` |
+| Work underway | **In progress**, optionally filtered by project |
+| Quarterly plan | **Task reports → Planned → Next quarter** |
+
+Search pins rerun the query when opened. Relative periods roll forward with
+the calendar. A global Graph search can be saved. A selected graph node
+uses a temporary index ID, so use its source section for a durable shortcut.
+
+To rename a shortcut, open its section or view and pin it again. Click
+**×** in the sidebar to remove a shortcut. The notes stay in place.
+Shortcuts are personal to the journal's workbench session, stored in
+`.axiolog/session.json`. Axiolog updates a section pin when you change
+the heading in the app. Moving or renaming the section externally can
+break the link. Pin it again at the new location.
+
 ## Knowledge base
 
 Open **Knowledge base** with **Ctrl+4**. A record can belong to several
@@ -280,8 +305,10 @@ and mobile clients are outside this release.
 See the [desktop design](designs/RFC-001-desktop-journal.md),
 [journal sections](designs/RFC-002-journal-sections.md),
 [knowledge design](designs/RFC-003-knowledge.md),
-[structured tags and editing](designs/RFC-004-knowledge-editor.md) and
-[knowledge graph](designs/RFC-005-knowledge-graph.md) for the design decisions.
+[structured tags and editing](designs/RFC-004-knowledge-editor.md),
+[knowledge graph](designs/RFC-005-knowledge-graph.md) and
+[quick access and reports](designs/RFC-006-quick-access-and-task-reports.md)
+for the design decisions.
 Axiolog registers Journal, Tasks and Knowledge as compiled RetroWork modules.
 The [framework assessment](designs/retrowork-assessment.md) covers the integration.
 The native GPUI document uses the platform's commands, settings, session

@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Accepted |
+| Status | Implemented |
 | Extends | RFC-001, RFC-002, RFC-005 |
 
 ## Summary

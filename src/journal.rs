@@ -25,7 +25,7 @@ use chrono::NaiveDate;
 use rusqlite::{Connection, OptionalExtension, params};
 use tempfile::NamedTempFile;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum Filter {
     #[default]
     Journal,
@@ -402,6 +402,12 @@ impl Journal {
             next.persist_noclobber(&path)?;
         }
         self.replace(day, Some(source))
+    }
+
+    /// Returns a section starting on this zero-based line in the current snapshot.
+    #[must_use]
+    pub fn section_at(&self, day: NaiveDate, line: usize) -> Option<&Section> {
+        self.files.get(&day)?.rows.get(&line)?.section.as_deref()
     }
 
     /// Resolves a local Markdown heading link against the current journal.

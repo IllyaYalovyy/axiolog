@@ -160,6 +160,7 @@ pub(super) fn item(
     let theme = app.theme();
     div()
         .relative()
+        .w_full()
         .flex()
         .items_center()
         .gap_2()
@@ -177,6 +178,7 @@ pub(super) fn item(
             div()
                 .flex_1()
                 .min_w_0()
+                .text_size(px(15.))
                 .child(rich(format!("task-report-{index}"), &title))
                 .when(!context.is_empty(), |s| {
                     s.child(

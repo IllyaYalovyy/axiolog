@@ -652,3 +652,98 @@ fn start_pause_complete_and_review_the_month(cx: &mut TestAppContext) {
                 .is_some_and(|n| n.label == "0 tasks")
     });
 }
+
+#[gpui::test]
+fn shortcuts_reopen_sections_and_live_filtered_views(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ui = launch(cx, dir.path());
+    ui.wait(|s| s.find("doc.entry").is_some_and(|n| n.focused));
+    ui.enter("## Onboarding\n\nAccess checklist");
+    ui.wait(|s| s.find("doc.pin-0").is_some());
+    ui.click("doc.pin-0");
+    ui.wait(|s| s.find("doc.pin-name").is_some_and(|n| n.focused));
+    ui.click("doc.pin-save");
+    ui.wait(|s| {
+        s.find("doc.shortcut-0")
+            .is_some_and(|n| n.label == "Onboarding")
+    });
+    ui.click("doc.knowledge");
+    ui.click("doc.query");
+    ui.cx.simulate_input(ui.window, "#project=a #repo");
+    ui.wait(|s| s.find("doc.row-0").is_none());
+    ui.click("doc.pin-view");
+    ui.wait(|s| s.find("doc.pin-name").is_some_and(|n| n.focused));
+    ui.cx.simulate_input(ui.window, "Project A repos");
+    ui.snapshot();
+    ui.cx
+        .update_window(ui.window, |_, w, app| w.press("enter", app))
+        .unwrap();
+    ui.wait(|s| {
+        s.find("doc.shortcut-1")
+            .is_some_and(|n| n.label == "Project A repos")
+    });
+    ui.click("doc.journal");
+    ui.wait(|s| s.find("doc.entry").is_some_and(|n| n.focused));
+    ui.enter("## Backend\n\n#project=a #repo");
+    ui.wait(|s| s.find("doc.row-1").is_some());
+    let shutdown = ui
+        .cx
+        .read(|app| ui.app.read(app).platform().begin_shutdown())
+        .unwrap();
+    shutdown.shutdown(Duration::from_secs(5)).unwrap();
+    ui.cx
+        .update_window(ui.window, |_, w, _| w.remove_window())
+        .unwrap();
+    drop(ui);
+    let mut ui = launch(cx, dir.path());
+    ui.wait(|s| s.find("doc.shortcut-1").is_some());
+    ui.click("doc.shortcut-1");
+    ui.wait(|s| {
+        s.find("doc.row-0").is_some_and(|n| n.label == "Backend") && s.find("doc.row-1").is_none()
+    });
+    ui.click("doc.shortcut-0");
+    ui.wait(|s| {
+        s.find("doc.row-0").is_some_and(|n| n.label == "Onboarding")
+            && s.find("doc.row-1").is_none()
+    });
+    ui.click("doc.unpin-1");
+    ui.wait(|s| s.find("doc.shortcut-1").is_none());
+}
+
+#[gpui::test]
+fn pins_follow_edited_headings_and_restore_relative_reports(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ui = launch(cx, dir.path());
+    ui.wait(|s| s.find("doc.entry").is_some_and(|n| n.focused));
+    ui.enter("## Setup");
+    ui.wait(|s| s.find("doc.pin-0").is_some());
+    ui.click("doc.pin-0");
+    ui.click("doc.pin-save");
+    ui.wait(|s| s.find("doc.shortcut-0").is_some());
+    ui.click("doc.row-0");
+    ui.wait(|s| s.find("doc.entry").is_some_and(|n| n.focused));
+    ui.cx
+        .update_window(ui.window, |_, w, app| w.press("ctrl-a", app))
+        .unwrap();
+    ui.enter("## Onboarding steps\n\nRead the docs");
+    ui.wait(|s| {
+        s.find("doc.row-0")
+            .is_some_and(|n| n.label == "Onboarding steps")
+    });
+    ui.click("doc.reports");
+    ui.click("doc.report-planned");
+    ui.click("doc.next-quarter");
+    ui.click("doc.pin-view");
+    ui.click("doc.pin-save");
+    ui.wait(|s| s.find("doc.shortcut-1").is_some());
+    ui.click("doc.shortcut-0");
+    ui.wait(|s| {
+        s.find("doc.row-0")
+            .is_some_and(|n| n.label == "Onboarding steps")
+    });
+    ui.click("doc.shortcut-1");
+    ui.wait(|s| {
+        s.find("doc.next-quarter").is_some_and(|n| n.selected)
+            && s.find("doc.report-planned").is_some_and(|n| n.selected)
+    });
+}

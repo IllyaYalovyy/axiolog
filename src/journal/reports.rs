@@ -5,14 +5,14 @@ use chrono::{Datelike as _, NaiveDate};
 use rusqlite::{Connection, params};
 use std::fmt::Write as _;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Report {
     Worked,
     Completed,
     Planned,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Period {
     Month(i16),
     Quarter(i16),
