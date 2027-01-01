@@ -1,0 +1,13 @@
+Package: axiolog
+Version: @VERSION@
+Section: utils
+Priority: optional
+Architecture: amd64
+Maintainer: Illya Yalovyy <1623643+IllyaYalovyy@users.noreply.github.com>
+Homepage: https://github.com/IllyaYalovyy/axiolog
+Depends: libc6 (>= 2.39), libgcc-s1, libxcb1, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libvulkan1, xdg-utils
+Recommends: mesa-vulkan-drivers
+Description: Local Markdown journal with searchable notes and tasks
+ Capture notes in a daily journal, follow tasks back to their source and
+ find related facts and decisions. The vault consists of local Markdown
+ files and attachments.

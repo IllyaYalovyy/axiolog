@@ -1,5 +1,6 @@
 //! Native workbench document. Only the input controls retain toolkit state.
 
+mod about;
 mod attachments;
 mod graph;
 mod knowledge;
@@ -338,9 +339,11 @@ impl ViewRenderer for JournalView {
                                 false,
                             ))
                             .children(shortcuts::pin_view(model, cx))
-                            .child(button(cx, "refresh", "Refresh", Event::Refresh, false)),
+                            .child(button(cx, "refresh", "Refresh", Event::Refresh, false))
+                            .child(panel_button(cx, model, Panel::About, "about", "About")),
                     ),
             )
+            .when(model.panel == Panel::About, |s| s.child(about::panel(cx)))
             .child(
                 div()
                     .flex_1()
@@ -522,7 +525,7 @@ fn panel_button(cx: &View<'_>, model: &Model, panel: Panel, id: &str, label: &st
 
 fn panel_content(cx: &View<'_>, model: &Model, fields: &Fields) -> Option<AnyElement> {
     match model.panel {
-        Panel::Closed => None,
+        Panel::Closed | Panel::About => None,
         Panel::Tags => Some(knowledge::topics(
             model,
             &fields.tags,

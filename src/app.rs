@@ -32,11 +32,12 @@ const PAGE: usize = 60;
 pub const TAG_PAGE: usize = 8;
 
 pub fn build(path: &Path) -> Result<Platform> {
+    let version = Version::parse(env!("CARGO_PKG_VERSION"))?;
     let mut platform = Platform::builder()
         .module(WorkbenchModule)
-        .module(JournalModule(path.to_owned()))
-        .module(TasksModule)
-        .module(KnowledgeModule)
+        .module(JournalModule(path.to_owned(), version.clone()))
+        .module(TasksModule(version.clone()))
+        .module(KnowledgeModule(version))
         .state_file(path.join(".axiolog/session.json"))
         .build();
     if let Some(failed) = platform.modules().iter().find(|m| !m.is_active()) {
@@ -56,10 +57,10 @@ pub fn build(path: &Path) -> Result<Platform> {
     Ok(platform)
 }
 
-struct JournalModule(PathBuf);
+struct JournalModule(PathBuf, Version);
 impl Module for JournalModule {
     fn manifest(&self) -> ModuleManifest {
-        ModuleManifest::bundled(JOURNAL, "Journal", Version::new(0, 1, 0))
+        ModuleManifest::bundled(JOURNAL, "Journal", self.1.clone())
             .depends_on(Dependency::literal(views::MODULE_ID, "^0.1"))
     }
     fn activate(&self, cx: &mut ActivationContext<'_>) -> Result<(), ActivationError> {
@@ -132,11 +133,11 @@ impl Module for JournalModule {
     }
 }
 
-struct KnowledgeModule;
+struct KnowledgeModule(Version);
 impl Module for KnowledgeModule {
     fn manifest(&self) -> ModuleManifest {
-        ModuleManifest::bundled("axiolog.knowledge", "Knowledge base", Version::new(0, 1, 0))
-            .depends_on(Dependency::literal(JOURNAL, "^0.1"))
+        ModuleManifest::bundled("axiolog.knowledge", "Knowledge base", self.0.clone())
+            .depends_on(Dependency::literal(JOURNAL, env!("CARGO_PKG_VERSION")))
     }
     fn activate(&self, cx: &mut ActivationContext<'_>) -> Result<(), ActivationError> {
         let book = cx.require_service::<Book>()?;
@@ -151,11 +152,11 @@ impl Module for KnowledgeModule {
     }
 }
 
-struct TasksModule;
+struct TasksModule(Version);
 impl Module for TasksModule {
     fn manifest(&self) -> ModuleManifest {
-        ModuleManifest::bundled("axiolog.tasks", "Tasks", Version::new(0, 1, 0))
-            .depends_on(Dependency::literal(JOURNAL, "^0.1"))
+        ModuleManifest::bundled("axiolog.tasks", "Tasks", self.0.clone())
+            .depends_on(Dependency::literal(JOURNAL, env!("CARGO_PKG_VERSION")))
     }
     fn activate(&self, cx: &mut ActivationContext<'_>) -> Result<(), ActivationError> {
         let book = cx.require_service::<Book>()?;
@@ -211,6 +212,7 @@ pub enum Panel {
     Closed,
     Tags,
     Insert,
+    About,
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]

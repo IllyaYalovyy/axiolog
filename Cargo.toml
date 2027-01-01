@@ -1,9 +1,10 @@
 [package]
 name = "axiolog"
-version = "0.1.0"
+version = "0.27.0"
 edition = "2024"
 rust-version = "1.100"
 license = "GPL-3.0-only"
+repository = "https://github.com/IllyaYalovyy/axiolog"
 publish = false
 
 [dependencies]
@@ -32,3 +33,7 @@ debug = 0
 
 [lints.clippy]
 pedantic = { level = "deny", priority = -1 }
+
+[profile.release]
+strip = "symbols"
+opt-level = 2

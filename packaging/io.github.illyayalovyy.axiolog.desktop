@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Axiolog
+GenericName=Markdown Journal
+Comment=Capture notes, track tasks and find related decisions
+Exec=axiolog
+Icon=io.github.illyayalovyy.axiolog
+Terminal=false
+Categories=Office;
+Keywords=journal;notes;tasks;markdown;knowledge;

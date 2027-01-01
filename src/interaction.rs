@@ -1007,3 +1007,29 @@ fn attached_task_images_stay_compact_and_open_in_the_same_tab(cx: &mut TestAppCo
     ui.click("doc.image-close");
     assert!(ui.snapshot().find("doc.cancel").is_none());
 }
+
+#[gpui::test]
+fn about_shows_the_package_version_and_preserves_the_draft(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ui = launch(cx, dir.path());
+    ui.wait(|s| s.find("doc.entry").is_some_and(|n| n.focused));
+    ui.cx.simulate_input(ui.window, "Keep this thought");
+    ui.click("doc.about");
+    assert!(
+        ui.snapshot()
+            .find("doc.version")
+            .unwrap()
+            .label
+            .contains(env!("CARGO_PKG_VERSION"))
+    );
+    ui.click("doc.sponsor");
+    assert_eq!(
+        ui.cx.opened_url().as_deref(),
+        Some("https://github.com/sponsors/IllyaYalovyy")
+    );
+    ui.click("doc.about-close");
+    assert_eq!(
+        ui.snapshot().find("doc.entry").unwrap().value.as_deref(),
+        Some("Keep this thought")
+    );
+}

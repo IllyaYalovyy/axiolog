@@ -10,11 +10,17 @@ use std::{env, path::PathBuf, process::ExitCode};
 fn main() -> ExitCode {
     let mut args = env::args_os().skip(1);
     let folder = args.next();
+    if matches!(folder.as_deref(), Some(flag) if flag == "--version" || flag == "-V") {
+        println!(concat!("Axiolog ", env!("CARGO_PKG_VERSION")));
+        return ExitCode::SUCCESS;
+    }
     if folder
         .as_deref()
         .is_some_and(|arg| arg == "-h" || arg == "--help")
     {
-        println!("Axiolog [FOLDER]\n\nOpen the local journal in FOLDER (default: ~/Axiolog).");
+        println!(
+            "Axiolog [FOLDER] | --version\n\nOpen the local journal in FOLDER (default: ~/Axiolog)."
+        );
         return ExitCode::SUCCESS;
     }
     if args.next().is_some()

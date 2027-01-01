@@ -11,7 +11,7 @@ These are not guidelines. They are hard constraints. Code that violates them doe
 **NEVER commit any of the following — locally or remotely:**
 
 - AI assistant context, prompts, chat history, or memory files (`.claude/`, `.kiro/`, `.codex/`, `*.prompt`, `*-context.md`, etc.)
-- Full local filesystem paths (e.g., `/home/username/...`, `/Users/...`, `C:\Users\...`)
+- Personal filesystem paths, vaults, journal entries, imports and attachments
 - Hostnames, machine names, IP addresses
 - Real names of people (other than the author in git config)
 - Email addresses (other than the author's in git config)
@@ -74,10 +74,8 @@ If a dependency requires unsafe at the FFI boundary (e.g., mobile bindings), it 
 ## 4. Commits
 
 ### Every commit must:
-- Compile (`cargo build --workspace`)
-- Pass all tests (`cargo test --workspace`)
-- Pass clippy (`cargo clippy --workspace -- -D warnings`)
-- Pass rustfmt check (`cargo fmt --check`)
+- Compile with `just build`
+- Pass `just check` for the version, formatting, Clippy and tests
 - Be small and focused — one logical change per commit
 - Follow [Conventional Commits](https://www.conventionalcommits.org/):
 
@@ -156,9 +154,14 @@ Do not begin implementation before the RFC is Accepted.
 
 ## 8. Git hygiene
 
-- Author: `Illya Yalovyy <yalovoy@gmail.com>` — no other author permitted
-- Branch naming: `feat/<slug>`, `fix/<slug>`, `refactor/<slug>`, `docs/<slug>`
-- Base all work on `main`
+- Use the maintainer’s GitHub noreply identity. Omit co-author trailers.
+- Work directly on main unless explicitly instructed otherwise.
+- Increase the semantic version with every change. Use `just bump patch` for
+  fixes and maintenance, `just bump minor` for new features and `just bump major`
+  for incompatible changes. Commit the resulting Cargo files with the change.
+- Run `just check` to verify the increment, formatting, Clippy and tests.
+- Build packages with `just artifacts`. Inspect the package contents and
+  publish only the two RPMs, the DEB and SHA256SUMS for the matching tag.
 - Never force-push to `main`
 - Never amend pushed commits
 - One logical change per commit

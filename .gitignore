@@ -81,3 +81,17 @@ lcov.info
 __pycache__/
 node_modules/
 *.log
+
+# Vault data, local imports and release outputs
+.axiolog/
+.axiolog.lock
+journal/
+!src/journal/
+assets/
+notes/
+attachments/
+import/
+Import.md
+/dist/
+*.deb
+*.rpm
