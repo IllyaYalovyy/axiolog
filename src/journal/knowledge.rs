@@ -34,6 +34,10 @@ impl Kind {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Statement {
+    /// One-based source line in the daily file.
+    pub line: usize,
+    pub anchor: Option<String>,
+    pub draft_line: usize,
     pub kind: Kind,
     pub text: String,
 }
@@ -136,7 +140,7 @@ pub(super) fn filter_name(word: &str) -> Option<String> {
 }
 
 /// An explicit prefix wins over the surrounding subsection.
-fn statement(line: &str, default: Option<Kind>) -> Option<Statement> {
+fn statement(line: &str, default: Option<Kind>, number: usize) -> Option<Statement> {
     let mut text = line.trim();
     let mut kind = default;
     if let Some((prefix, rest)) = text.split_once(':') {
@@ -151,10 +155,20 @@ fn statement(line: &str, default: Option<Kind>) -> Option<Statement> {
             text = rest.strip_prefix(&prefix[..marker]).unwrap_or(rest).trim();
         }
     }
+    let mut anchor = None;
+    if let Some((body, id)) = text.rsplit_once(" ^")
+        && super::graph::identifier(id)
+    {
+        text = body.trim_end();
+        anchor = Some(id.to_ascii_lowercase());
+    }
     if text.split_whitespace().all(|s| name(s).is_some()) {
         return None;
     }
     Some(Statement {
+        line: number + 1,
+        draft_line: 0,
+        anchor,
         kind: kind?,
         text: text.into(),
     })
@@ -163,7 +177,7 @@ fn statement(line: &str, default: Option<Kind>) -> Option<Statement> {
 pub(super) fn bullet(row: &mut Row) {
     row.tags = tags(&format!("{} {}", row.context, row.title()));
     if row.done.is_none()
-        && let Some(item) = statement(row.title(), None)
+        && let Some(item) = statement(row.title(), None, row.line)
     {
         row.facts.push(item);
     }
@@ -177,39 +191,59 @@ fn heading_kind(heading: &str) -> Option<Kind> {
     }
 }
 
-pub(super) fn classify(
-    title: &str,
-    parts: &mut [Part],
-    rows: &mut BTreeMap<usize, Row>,
-) -> (Vec<String>, Vec<Statement>) {
-    let mut labels = BTreeSet::from_iter(tags(title));
-    let mut facts = Vec::new();
-    let mut scopes = Vec::new();
-    let section_kind = heading_kind(title);
-    for part in parts.iter() {
-        match part {
-            Part::Heading(level, text) => {
-                labels.extend(tags(text));
-                scopes.retain(|(depth, _)| depth < level);
-                if let Some(kind) = heading_kind(text) {
-                    scopes.push((*level, kind));
-                }
-            }
-            Part::Prose(text) | Part::Bullet(_, text) => {
-                labels.extend(tags(text));
-                let kind = scopes.last().map(|(_, kind)| *kind).or(section_kind);
-                facts.extend(text.lines().filter_map(|line| statement(line, kind)));
-            }
-            _ => {}
+/// Collect source locations while the Markdown parser still knows the raw lines.
+pub(super) struct Extract {
+    pub facts: Vec<Statement>,
+    pub prose: String,
+    labels: BTreeSet<String>,
+    scopes: Vec<(usize, Kind)>,
+    first: usize,
+    prefix: usize,
+}
+impl Extract {
+    pub fn new(title: &str, first: usize) -> Self {
+        Self {
+            facts: Vec::new(),
+            prose: title.to_owned(),
+            labels: BTreeSet::from_iter(tags(title)),
+            scopes: heading_kind(title).map(|k| (2, k)).into_iter().collect(),
+            first,
+            prefix: if title.is_empty() { 0 } else { 2 },
         }
     }
-    for part in parts {
-        if let Part::Task(row) = part {
-            row.tags.extend(labels.iter().cloned());
-            row.tags.sort();
-            row.tags.dedup();
-            rows.insert(row.line, row.clone());
+
+    pub fn heading(&mut self, level: usize, title: &str) {
+        self.scopes.retain(|(depth, _)| *depth < level);
+        if let Some(kind) = heading_kind(title) {
+            self.scopes.push((level, kind));
+        }
+        self.labels.extend(tags(title));
+        self.prose.push('\n');
+        self.prose.push_str(title);
+    }
+
+    pub fn line(&mut self, text: &str, number: usize) {
+        self.labels.extend(tags(text));
+        let kind = self.scopes.last().map(|(_, kind)| *kind);
+        if let Some(mut item) = statement(text, kind, number) {
+            item.draft_line = number - self.first + self.prefix;
+            self.facts.push(item);
+        } else {
+            self.prose.push('\n');
+            self.prose.push_str(text);
         }
     }
-    (labels.into_iter().collect(), facts)
+
+    pub fn inherit(&self, parts: &mut [Part], rows: &mut BTreeMap<usize, Row>) -> Vec<String> {
+        let labels = &self.labels;
+        for part in parts {
+            if let Part::Task(row) = part {
+                row.tags.extend(labels.iter().cloned());
+                row.tags.sort();
+                row.tags.dedup();
+                rows.insert(row.line, row.clone());
+            }
+        }
+        labels.iter().cloned().collect()
+    }
 }

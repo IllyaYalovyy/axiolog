@@ -13,6 +13,7 @@ pub struct Section {
     pub heading: String,
     pub parts: Vec<Part>,
     pub(super) end: usize,
+    pub(super) prose: String,
     pub anchor: String,
 }
 
@@ -219,14 +220,21 @@ pub(super) fn parse(day: NaiveDate, source: &str, revision: u64) -> BTreeMap<usi
         let text = body.iter().map(|l| l.text).collect::<Vec<_>>().join("\n");
         let text = with_heading(title, text.trim_matches('\n'));
         let stop = lines.get(end).map_or(source.len(), |l| l.offset);
-        let mut content = parts(day, revision, body, title);
-        let (tags, facts) = knowledge::classify(title, &mut content, &mut rows);
+        let first_text = body
+            .iter()
+            .find(|l| !l.text.is_empty())
+            .map_or(start, |l| l.number);
+        let mut extract = knowledge::Extract::new(title, first_text);
+        let mut content = parts(day, revision, body, title, &mut extract);
+        let tags = extract.inherit(&mut content, &mut rows);
+        let facts = extract.facts;
         let section = Section {
             time: time.to_owned(),
             heading: title.to_owned(),
             anchor,
             end: source[..stop].trim_end_matches(['\n', '\r']).len(),
             parts: content,
+            prose: extract.prose,
         };
         rows.insert(
             start,
@@ -293,7 +301,13 @@ impl<'a> Outline<'a> {
     }
 }
 
-fn parts(day: NaiveDate, revision: u64, lines: &[Line<'_>], title: &str) -> Vec<Part> {
+fn parts(
+    day: NaiveDate,
+    revision: u64,
+    lines: &[Line<'_>],
+    title: &str,
+    extract: &mut knowledge::Extract,
+) -> Vec<Part> {
     let mut parts = Vec::new();
     let mut outline = Outline::default();
     let mut base = title.to_owned();
@@ -333,14 +347,17 @@ fn parts(day: NaiveDate, revision: u64, lines: &[Line<'_>], title: &str) -> Vec<
                 .collect::<Vec<_>>()
                 .join(" › ");
             outline.0.clear();
+            extract.heading(hashes, name);
             parts.push(Part::Heading(hashes, name.to_owned()));
         } else if let Some(row) = outline.bullet(day, revision, line, &context) {
             if row.done.is_some() {
                 parts.push(Part::Task(row));
             } else {
+                extract.line(&row.text, line.number);
                 parts.push(Part::Bullet(row.depth, row.text));
             }
         } else if !text.trim().is_empty() {
+            extract.line(text, line.number);
             if context.is_empty() {
                 base = text.chars().take(120).collect();
                 context.clone_from(&base);

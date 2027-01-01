@@ -326,6 +326,13 @@ fn large_catalog_is_paged_and_profiles_survive_reopening() -> anyhow::Result<()>
     drop(book);
     let book = Journal::open(dir.path())?;
     assert_eq!(book.topic_page("", 9998, 8)?.len(), 3);
+    assert_eq!(book.graph(None, "type:tag", 9998, 8)?.len(), 2);
+    let tag = book.graph(None, "type:tag t09999", 0, 8)?;
+    assert_eq!(tag.len(), 1);
+    assert_eq!(
+        book.graph(Some(tag[0].node.id), "type:record", 0, 8)?.len(),
+        2
+    );
     assert_eq!(book.topic_page("t09999", 0, 8)?[0].name, "team=t09999");
     assert_eq!(
         book.profile("team=t09999")?.unwrap().description,

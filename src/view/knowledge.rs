@@ -22,6 +22,7 @@ pub(super) fn header(m: &Model, input: &Entity<InputState>, cx: &View<'_>) -> An
         ("facts", "Facts & decisions", Filter::Facts),
         ("related-tasks", "Tasks", Filter::RelatedTasks),
         ("mentions", "Mentions", Filter::Mentions),
+        ("graph", "Graph", Filter::Graph),
     ] {
         tabs = tabs.child(button(
             cx,
@@ -36,6 +37,9 @@ pub(super) fn header(m: &Model, input: &Entity<InputState>, cx: &View<'_>) -> An
     let help = match m.filter {
         Filter::Facts | Filter::FactsOnly | Filter::Decisions => {
             "A fact is a checkable claim. A decision records a choice. Use Insert to mark either in a note."
+        }
+        Filter::Graph => {
+            "Search by text, type:fact, #client=acme or rel:based-on. Select a node to explore its links."
         }
         Filter::Mentions => {
             "Select tags to find possible matches in untagged text. Review the draft before saving."
@@ -70,7 +74,9 @@ pub(super) fn header(m: &Model, input: &Entity<InputState>, cx: &View<'_>) -> An
             ),
             |s| s.child(kinds(m, cx)),
         )
-        .child(topics(m, input, cx, false))
+        .when(m.filter != Filter::Graph, |s| {
+            s.child(topics(m, input, cx, false))
+        })
         .when_some(m.error.as_ref(), |s, e| {
             s.child(div().text_color(cx.app.theme().danger).child(e.clone()))
         })
@@ -334,7 +340,22 @@ pub(super) fn fact(
                         .flex_1()
                         .min_w_0()
                         .child(rich(format!("claim-{index}-{i}"), &text.text)),
-                ),
+                )
+                .when_some(text.anchor.as_ref(), |s, id| {
+                    s.child(
+                        div()
+                            .text_xs()
+                            .text_color(app.theme().muted_foreground)
+                            .child(format!("^{id}")),
+                    )
+                })
+                .child(section_action(
+                    format!("explore-{index}-{i}"),
+                    "Graph",
+                    Event::Graph(crate::app::graph::Navigate::Inspect(row.clone(), text.line)),
+                    observer,
+                    sink,
+                )),
         );
     }
     card.into_any_element()

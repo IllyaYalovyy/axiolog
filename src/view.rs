@@ -1,5 +1,6 @@
 //! Native workbench document. Only the input controls retain toolkit state.
 
+mod graph;
 mod knowledge;
 mod markdown;
 use axiolog::{Filter, Part, Row, Section};
@@ -310,7 +311,11 @@ impl ViewRenderer for JournalView {
                                     composer(model, fields, cx)
                                 },
                             )
-                            .child(stream(model, fields, cx)),
+                            .child(if model.filter == Filter::Graph {
+                                graph::view(model, cx)
+                            } else {
+                                stream(model, fields, cx)
+                            }),
                     ),
             )
             .into_any_element()
@@ -427,6 +432,7 @@ fn view_title(filter: Filter) -> &'static str {
     match filter {
         Filter::Journal => "Journal",
         Filter::Knowledge
+        | Filter::Graph
         | Filter::Mentions
         | Filter::Facts
         | Filter::FactsOnly
@@ -469,6 +475,8 @@ fn panel_content(cx: &View<'_>, model: &Model, fields: &Fields) -> Option<AnyEle
                     ),
                     ("fact", "Fact", "Fact: ", ""),
                     ("decision", "Decision", "Decision: ", ""),
+                    ("concept", "Concept", "[[Concept]]", "Concept"),
+                    ("reference", "Fact link", "[[^fact-id]]", "fact-id"),
                 ] {
                     menu = menu.child(button(
                         cx,

@@ -506,3 +506,109 @@ fn search_tag_pages_describe_a_value_and_filter_statements(cx: &mut TestAppConte
             .is_some_and(|n| n.value.as_deref() == Some("Fact: Two regions"))
     });
 }
+
+#[gpui::test]
+fn explore_and_cite_a_fact(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ui = launch(cx, dir.path());
+    ui.wait(|s| s.find("doc.entry").is_some_and(|n| n.focused));
+    ui.enter("## Constraints\n\nFact: Works offline ^offline\nFact: Also local");
+    ui.wait(|s| s.find("doc.row-0").is_some());
+    ui.click("doc.knowledge");
+    ui.click("doc.facts");
+    ui.wait(|s| s.find("doc.explore-0-0").is_some());
+    ui.click("doc.explore-0-0");
+    ui.wait(|s| s.find("doc.cite").is_some());
+    ui.click("doc.cite");
+    ui.wait(|s| s.find("doc.entry").is_some_and(|n| n.focused));
+    ui.enter("Use disk");
+    ui.wait(|s| s.find("doc.row-1").is_some());
+    ui.click("doc.knowledge");
+    ui.click("doc.graph");
+    ui.wait(|s| s.find("doc.query").is_some_and(|n| n.focused));
+    ui.cx.simulate_input(ui.window, "type:fact offline");
+    ui.wait(|s| s.find("doc.graph-node-0").is_some() && s.find("doc.graph-node-1").is_none());
+    ui.click("doc.graph-node-0");
+    ui.wait(|s| {
+        s.find("doc.graph-node-0").is_some_and(|n| {
+            n.value
+                .as_deref()
+                .is_some_and(|v| v.contains("← based-on") && v.contains("Use disk"))
+        })
+    });
+    ui.click("doc.graph-node-0");
+    ui.wait(|s| {
+        s.find("doc.graph-node-0")
+            .is_some_and(|n| n.value.as_deref().is_some_and(|v| v.contains("→ based-on")))
+    });
+    ui.click("doc.graph-back");
+    ui.wait(|s| s.find("doc.cite").is_some());
+    ui.click("doc.graph-source");
+    ui.wait(|s| s.find("doc.row-0").is_some());
+}
+
+#[gpui::test]
+fn name_and_copy_a_statement_link(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ui = launch(cx, dir.path());
+    ui.wait(|s| s.find("doc.entry").is_some_and(|n| n.focused));
+    ui.enter("## Findings\n\n### Facts\n- α\n- β\n- γ");
+    ui.wait(|s| s.find("doc.row-0").is_some());
+    ui.click("doc.knowledge");
+    ui.click("doc.facts");
+    ui.wait(|s| s.find("doc.explore-0-1").is_some());
+    ui.click("doc.explore-0-1");
+    ui.wait(|s| s.find("doc.add-anchor").is_some());
+    ui.click("doc.add-anchor");
+    ui.wait(|s| s.find("doc.entry").is_some_and(|n| n.focused));
+    ui.enter("beta");
+    ui.wait(|s| {
+        s.find("doc.graph-node-1")
+            .is_some_and(|n| n.value.as_deref() == Some("β  ^beta"))
+    });
+    ui.click("doc.graph-node-1");
+    ui.wait(|s| s.find("doc.copy-link").is_some());
+    ui.click("doc.copy-link");
+    assert_eq!(
+        ui.cx
+            .read_from_clipboard()
+            .and_then(|i| i.text())
+            .as_deref(),
+        Some("[[^beta]]")
+    );
+}
+
+#[gpui::test]
+fn filter_graph_types_and_retrace_search(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ui = launch(cx, dir.path());
+    ui.wait(|s| s.find("doc.entry").is_some_and(|n| n.focused));
+    ui.enter("Fact: Cache [[Profile]] ^cache\nDecision: Pending [[^missing]]");
+    ui.wait(|s| s.find("doc.row-0").is_some());
+    ui.click("doc.knowledge");
+    ui.click("doc.graph");
+    ui.wait(|s| s.find("doc.graph-concept").is_some());
+    ui.click("doc.graph-concept");
+    ui.wait(|s| {
+        s.find("doc.graph-node-0")
+            .is_some_and(|n| n.label == "Concept")
+    });
+    ui.click("doc.graph-node-0");
+    ui.wait(|s| s.find("doc.graph-back").is_some());
+    ui.cx
+        .update_window(ui.window, |_, window, cx| window.press("ctrl-k", cx))
+        .unwrap();
+    ui.wait(|s| {
+        s.find("doc.query").is_some_and(|n| n.focused) && s.find("doc.graph-back").is_some()
+    });
+    ui.click("doc.graph-back");
+    ui.wait(|s| {
+        s.find("doc.query")
+            .is_some_and(|n| n.value.as_deref() == Some("type:concept"))
+    });
+    ui.click("doc.graph-missing");
+    ui.wait(|s| {
+        s.find("doc.graph-node-0")
+            .is_some_and(|n| n.label == "Missing")
+    });
+}

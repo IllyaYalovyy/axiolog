@@ -80,6 +80,62 @@ no independent fact checking.
 - Use **Facts & decisions** to view both or filter to just one kind.
   **Open source** returns to the original entry.
 
+### Linking facts
+
+Open **Knowledge base → Graph** or choose **Graph** beside a statement in
+**Facts & decisions**. The graph already connects records to their facts,
+decisions and tasks, and each of those to its tags. Follow a tag to see
+the other statements classified under it.
+
+For a specific relationship across days, put an ID at the end of a
+statement. For example, these lines can live in different sections.
+
+```markdown
+Fact: [[Client A]] needs offline access. ^offline
+Fact: The train route has no coverage. [[supports::^offline]]
+Decision: Store changes locally. [[based-on::^offline]] ^storage
+- [ ] Test recovery after reconnecting [[^storage]]
+```
+
+Select the first fact to see the supporting fact and the decision as
+backlinks. Select **Client A** to find other mentions of that concept.
+**→** points from the selected node to a result. **←** points back to
+the selected node. **Back** restores the previous search and page.
+**Open source** returns to the journal. The date and line in Graph refer
+to the Markdown file.
+
+- **Add link ID** prepares an edit with a suggested ID selected. Replace
+  it with a memorable name and save. **Copy link** copies `[[^offline]]`
+  for pasting into another fact, task or note. **Cite in decision** starts
+  a new draft with the relationship filled in.
+- IDs and relationship names accept ASCII letters, digits, hyphens and
+  underscores. They ignore case. Keep IDs unique across the journal and
+  preserve them when moving or rewording a statement. Renaming an ID
+  requires updating the references to it.
+- Use **Insert → Concept** for `[[Client A]]` or **Insert → Fact link**
+  for `[[^offline]]`. A concept groups mentions by name, ignoring case and
+  repeated spaces. Text inside inline code and fenced examples stays literal.
+
+### Searching the graph
+
+Press **Ctrl+K** in Graph to search all nodes or filter the links of the
+selected node. Combine words, tags and filters in one query. Select a
+type button again to clear it.
+
+| Query | Matches |
+|---|---|
+| `type:fact #project-b #client=acme offline` | Individual facts matching both tags and the word prefix |
+| `type:concept client` | Named concepts containing a word starting with “client” |
+| `type:decision rel:based-on` | Decisions with an outgoing `based-on` link in global search |
+| `rel:supports` | In a selected node's links, support relationships in either direction |
+| `type:missing` | Referenced IDs without a definition |
+| `type:ambiguous` | Duplicate IDs. Select one to review all candidates |
+
+The graph is a local index derived from the Markdown. It rebuilds on launch
+and updates after saves or refreshes. Axiolog never chooses between duplicate
+definitions. A citation records the author's relationship between statements
+and makes no judgment about its validity.
+
 ### Finding and describing tags
 
 **Find a tag** searches the catalog in the Knowledge base and the editor's
@@ -189,8 +245,9 @@ and mobile clients are outside this release.
 
 See the [desktop design](designs/RFC-001-desktop-journal.md),
 [journal sections](designs/RFC-002-journal-sections.md),
-[knowledge design](designs/RFC-003-knowledge.md) and
-[structured tags and editing](designs/RFC-004-knowledge-editor.md) for the design decisions.
+[knowledge design](designs/RFC-003-knowledge.md),
+[structured tags and editing](designs/RFC-004-knowledge-editor.md) and
+[knowledge graph](designs/RFC-005-knowledge-graph.md) for the design decisions.
 Axiolog registers Journal, Tasks and Knowledge as compiled RetroWork modules.
 The [framework assessment](designs/retrowork-assessment.md) covers the integration.
 The native GPUI document uses the platform's commands, settings, session

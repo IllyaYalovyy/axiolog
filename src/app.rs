@@ -1,5 +1,6 @@
 //! Journal and agenda modules share a single file owner and command destination.
 
+pub mod graph;
 use anyhow::{Result, anyhow};
 use axiolog::{Filter, Journal, Profile, Row, Topic, search_tags};
 use chrono::Local;
@@ -215,6 +216,7 @@ pub enum Panel {
 
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Model {
+    pub graph: graph::Explorer,
     pub filter: Filter,
     pub query: String,
     pub draft: String,
@@ -264,6 +266,19 @@ impl Model {
             self.focus.0 + 1,
             filter.knowledge() && self.editing.is_none() && self.draft.is_empty(),
         );
+    }
+
+    fn browse_tab(&mut self, filter: Filter) {
+        if self.filter == Filter::Graph && filter != Filter::Graph {
+            self.query = self
+                .query
+                .split_whitespace()
+                .filter(|s| !s.starts_with("type:") && !s.starts_with("rel:"))
+                .collect::<Vec<_>>()
+                .join(" ");
+        }
+        self.graph = graph::Explorer::default();
+        self.browse(filter);
     }
 
     fn toggle_topic(&mut self, tag: &str) {
@@ -341,7 +356,11 @@ impl Model {
             Event::Insert(text, placeholder) => {
                 if !self.draft.is_empty() {
                     self.draft
-                        .push_str(if self.section_mode() { "\n\n" } else { " " });
+                        .push_str(if self.section_mode() && !text.starts_with("[[") {
+                            "\n\n"
+                        } else {
+                            " "
+                        });
                 }
                 self.draft.push_str(text);
                 self.selection = self
@@ -351,6 +370,16 @@ impl Model {
                 self.panel = Panel::Closed;
                 self.focus = (self.focus.0 + 1, false);
             }
+            Event::AddAnchor(row, line) => self.add_anchor(row, *line),
+            Event::Cite(id) if self.draft.is_empty() && self.editing.is_none() => {
+                self.filter = Filter::Journal;
+                self.query.clear();
+                self.top += 1;
+                self.draft = format!("Decision: Choice [[based-on::^{id}]]");
+                self.selection = Some("Decision: ".len().."Decision: Choice".len());
+                self.focus = (self.focus.0 + 1, false);
+            }
+            Event::Cite(_) => self.error = Some("Save or cancel the current entry first.".into()),
             Event::Describe(name) => {
                 self.draft = format!("## Tag: #{name}\n\n");
                 self.focus = (self.focus.0 + 1, false);
@@ -442,6 +471,9 @@ impl NativeModel for Model {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
+    Graph(graph::Navigate),
+    AddAnchor(Row, usize),
+    Cite(String),
     Show(Filter),
     Browse(Filter),
     Topic(String),
@@ -552,6 +584,7 @@ impl Book {
                 action = Action::Lookup;
             }
             Event::Search(text) => {
+                m.graph.offset = 0;
                 m.query.clone_from(text);
                 m.top += 1;
             }
@@ -559,7 +592,7 @@ impl Book {
                 m.query.clear();
                 m.browse(*filter);
             }
-            Event::Browse(filter) => m.browse(*filter),
+            Event::Browse(filter) => m.browse_tab(*filter),
             Event::Topic(tag) => m.toggle_topic(tag),
             Event::OpenTopic(tag, task) => {
                 m.query.clone_from(tag);
@@ -570,7 +603,9 @@ impl Book {
                 });
             }
             Event::Find => {
-                m.filter = Filter::Journal;
+                if m.filter != Filter::Graph {
+                    m.filter = Filter::Journal;
+                }
                 m.top += 1;
                 m.focus = (m.focus.0 + 1, true);
             }
@@ -581,6 +616,8 @@ impl Book {
                 action = Action::Refresh;
             }
             _ if m.saving => return,
+            Event::Graph(nav) => action = m.navigate(nav),
+            Event::Cite(_) => m.change_draft(event),
             Event::StartEdit(row) => {
                 m.begin(row, false);
                 return;
@@ -598,6 +635,7 @@ impl Book {
                 action = Action::Follow(*day, anchor.clone());
             }
             Event::Heading
+            | Event::AddAnchor(..)
             | Event::Child
             | Event::Cancel
             | Event::Convert
@@ -635,7 +673,11 @@ impl Book {
             m.generation += 1;
         }
         let writing = matches!(action, Action::Toggle(_) | Action::Save(..));
+        if writing || matches!(action, Action::Refresh) {
+            m.graph = graph::Explorer::default();
+        }
         let request = Request {
+            graph: (m.graph.focus, m.graph.offset),
             generation: m.generation,
             lookup: m.lookup.clone(),
             filter: m.filter,
@@ -687,6 +729,7 @@ fn schedule(text: &mut String, date: chrono::NaiveDate) {
 }
 
 enum Action {
+    Inspect(Row, usize),
     Lookup,
     Read,
     Follow(chrono::NaiveDate, String),
@@ -696,6 +739,7 @@ enum Action {
     Save(Option<Edit>, String),
 }
 struct Request {
+    graph: (Option<i64>, usize),
     lookup: (String, usize),
     generation: u64,
     filter: Filter,
@@ -707,6 +751,7 @@ struct Request {
 
 #[derive(Default)]
 struct Results {
+    graph: Option<graph::Page>,
     profile: Option<Profile>,
     rows: Vec<Row>,
     topics: Option<Vec<Topic>>,
@@ -719,7 +764,9 @@ impl Request {
 
     fn run(&self, journal: &mut Journal) -> Result<Results> {
         let today = Local::now().date_naive();
+        let (mut focus, offset) = self.graph;
         match &self.action {
+            Action::Inspect(row, line) => focus = Some(journal.statement_node(row, *line)?),
             Action::Lookup => {
                 return Ok(Results {
                     topics: Some(self.topics(journal)?),
@@ -756,13 +803,21 @@ impl Request {
                 journal.append(today, &entry)?;
             }
         }
-        let rows = journal.page(self.filter, &self.query, today, self.offset, self.limit + 1)?;
+
         let topics = if matches!(self.action, Action::Read | Action::Extend) && self.generation > 1
         {
             None
         } else {
             Some(self.topics(journal)?)
         };
+        if self.filter == Filter::Graph {
+            return Ok(Results {
+                graph: Some(graph::Page::load(journal, focus, &self.query, offset)?),
+                topics,
+                ..Results::default()
+            });
+        }
+        let rows = journal.page(self.filter, &self.query, today, self.offset, self.limit + 1)?;
         let profile = if self.filter.knowledge()
             && let [name] = search_tags(&self.query).as_slice()
         {
@@ -771,6 +826,7 @@ impl Request {
             None
         };
         Ok(Results {
+            graph: None,
             profile,
             rows,
             topics,
@@ -807,8 +863,15 @@ impl Request {
         }
         match result {
             Ok(Results {
-                mut rows, profile, ..
+                mut rows,
+                profile,
+                graph,
+                ..
             }) if self.generation == model.generation => {
+                if let Some(page) = graph {
+                    model.graph.focus = page.selected.as_ref().map(|s| s.id);
+                    model.graph.page = Rc::new(page);
+                }
                 model.profile = profile.map(Rc::new);
                 model.next_offset = (rows.len() > self.limit).then_some(self.offset + self.limit);
                 rows.truncate(self.limit);

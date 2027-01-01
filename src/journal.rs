@@ -1,6 +1,8 @@
 //! The journal files are authoritative. Row numbers are valid only for the
 //! snapshot that produced them, including when a task appears in another view.
 
+mod graph;
+pub use graph::{GraphHit, GraphNode};
 mod knowledge;
 pub use knowledge::{Kind, Profile, Statement, Topic, search_tags, tags};
 mod code;
@@ -26,6 +28,7 @@ pub enum Filter {
     #[default]
     Journal,
     Knowledge,
+    Graph,
     Mentions,
     Facts,
     FactsOnly,
@@ -45,6 +48,7 @@ impl Filter {
         matches!(
             self,
             Self::Knowledge
+                | Self::Graph
                 | Self::Facts
                 | Self::FactsOnly
                 | Self::Decisions
@@ -168,6 +172,7 @@ impl Journal {
              CREATE INDEX by_tag ON tags(name,block);
              CREATE INDEX by_day ON blocks(day DESC, root DESC, line);",
         )?;
+        graph::init(&journal.index)?;
         journal.refresh()?;
         Ok(journal)
     }
@@ -229,6 +234,7 @@ impl Journal {
             self.revision + 1,
         );
         index_day(&tx, &key, &rows)?;
+        graph::resolve(&tx)?;
         tx.commit()?;
         self.revision += 1;
         if let Some(source) = source {
@@ -507,6 +513,7 @@ impl Journal {
             }
         }
         let predicate = match filter {
+            Filter::Graph => bail!("Use Journal::graph for individual graph nodes."),
             Filter::Journal | Filter::Knowledge | Filter::Mentions => "visible",
             Filter::Facts => "visible AND (facts > 0 OR decisions > 0)",
             Filter::FactsOnly => "visible AND facts > 0",
@@ -582,6 +589,7 @@ fn index_day(db: &Connection, day: &str, rows: &BTreeMap<usize, Row>) -> Result<
     let mut tag = db.prepare("INSERT INTO tags VALUES(?,?,?,?)")?;
     let mut root = 0;
     let mut in_section = false;
+    let mut parent = None;
     for row in rows.values() {
         in_section |= row.section.is_some();
         let visible = !in_section || row.section.is_some();
@@ -604,6 +612,10 @@ fn index_day(db: &Connection, day: &str, rows: &BTreeMap<usize, Row>) -> Result<
             knowledge::profile_name(row)
         ])?;
         let id = db.last_insert_rowid();
+        let node = graph::index(db, id, row, parent)?;
+        if row.section.is_some() {
+            parent = Some(node);
+        }
         search.execute(params![id, row.text, row.context, day])?;
         for label in knowledge::ancestors(&row.tags) {
             tag.execute(params![id, label, visible, row.done.is_some()])?;
