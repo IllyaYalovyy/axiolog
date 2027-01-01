@@ -8,6 +8,7 @@ pub const PAGE: usize = 24;
 #[derive(Debug, Clone, PartialEq)]
 pub enum Navigate {
     Inspect(Row, usize),
+    Position(Option<i64>, usize),
     Visit(i64),
     Back,
     All,
@@ -53,6 +54,10 @@ impl Model {
         let mut action = Action::Read;
         let state = &mut self.graph;
         match nav {
+            Navigate::Position(focus, offset) => {
+                state.focus = *focus;
+                state.offset = *offset;
+            }
             Navigate::Visit(id) => {
                 state
                     .history

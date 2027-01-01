@@ -60,8 +60,8 @@ pub(super) fn name_field(input: &Entity<InputState>, cx: &View<'_>) -> gpui::Div
 fn item(index: usize, pin: &Shortcut, cx: &View<'_>) -> gpui::Div {
     let id = format!("shortcut-{index}");
     let remove = format!("unpin-{index}");
-    let target = pin.target.clone();
-    let icon = match target {
+    let saved = pin.clone();
+    let icon = match pin.target {
         Target::Section(..) => IconName::Bookmark,
         Target::View(..) => IconName::Search,
     };
@@ -95,7 +95,7 @@ fn item(index: usize, pin: &Shortcut, cx: &View<'_>) -> gpui::Div {
                 )
                 .child(cx.observe(Control::new(id.clone(), Role::Button, pin.name.clone())))
                 .on_click(cx.component_listener(&id, move |_: &ClickEvent| {
-                    Some(Event::Shortcut(Command::Open(target.clone())))
+                    Some(Event::OpenShortcut(saved.clone()))
                 })),
         )
         .child(

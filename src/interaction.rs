@@ -275,6 +275,15 @@ fn switching_views_does_not_turn_a_section_draft_into_a_task(cx: &mut TestAppCon
     ui.click("doc.heading");
     ui.cx.simulate_input(ui.window, "Workshop");
     ui.click("doc.today");
+    ui.wait(|s| {
+        s.find("doc.entry")
+            .is_some_and(|n| n.focused && n.value.as_deref() == Some(""))
+    });
+    ui.click("doc.journal");
+    ui.wait(|s| {
+        s.find("doc.entry")
+            .is_some_and(|n| n.focused && n.value.as_deref() == Some("## Workshop"))
+    });
     ui.cx
         .update_window(ui.window, |_, w, app| w.press("enter", app))
         .unwrap();
@@ -745,5 +754,173 @@ fn pins_follow_edited_headings_and_restore_relative_reports(cx: &mut TestAppCont
     ui.wait(|s| {
         s.find("doc.next-quarter").is_some_and(|n| n.selected)
             && s.find("doc.report-planned").is_some_and(|n| n.selected)
+    });
+}
+
+impl Desktop {
+    fn tabs(&self) -> Vec<String> {
+        self.cx.read(|app| {
+            self.app
+                .read(app)
+                .platform()
+                .shell()
+                .documents()
+                .iter()
+                .map(|d| d.title.clone())
+                .collect()
+        })
+    }
+    fn key(&mut self, key: &str) {
+        self.cx
+            .update_window(self.window, |_, w, app| w.press(key, app))
+            .unwrap();
+        self.snapshot();
+    }
+}
+
+#[gpui::test]
+fn native_tabs_keep_separate_drafts_and_close_only_clean_documents(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ui = launch(cx, dir.path());
+    ui.wait(|s| s.find("doc.entry").is_some_and(|n| n.focused));
+    ui.cx.simulate_input(ui.window, "First draft");
+    ui.snapshot();
+    ui.key("ctrl-t");
+    ui.wait(|s| {
+        s.find("doc.entry")
+            .is_some_and(|n| n.focused && n.value.as_deref() == Some(""))
+    });
+    ui.cx.simulate_input(ui.window, "Second draft");
+    ui.snapshot();
+    ui.key("ctrl-tab");
+    ui.wait(|s| {
+        s.find("doc.entry")
+            .is_some_and(|n| n.focused && n.value.as_deref() == Some("First draft"))
+    });
+    ui.key("ctrl-w");
+    assert_eq!(ui.tabs().len(), 2);
+    ui.key("ctrl-tab");
+    ui.wait(|s| {
+        s.find("doc.entry")
+            .is_some_and(|n| n.value.as_deref() == Some("Second draft"))
+    });
+    ui.click("doc.save");
+    ui.wait(|s| s.find("doc.row-0").is_some());
+    ui.key("ctrl-w");
+    ui.wait(|s| {
+        s.find("doc.entry")
+            .is_some_and(|n| n.value.as_deref() == Some("First draft"))
+            && s.find("doc.row-0")
+                .is_some_and(|n| n.label == "Second draft")
+    });
+    assert_eq!(ui.tabs(), ["Journal"]);
+}
+
+#[gpui::test]
+fn independent_reports_and_section_tabs(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ui = launch(cx, dir.path());
+    ui.wait(|s| s.find("doc.entry").is_some_and(|n| n.focused));
+    ui.enter("## Onboarding\n\nWelcome");
+    ui.wait(|s| s.find("doc.open-section-0").is_some());
+    ui.click("doc.open-section-0");
+    ui.wait(|s| s.find("doc.row-0").is_some_and(|n| n.label == "Onboarding"));
+    assert_eq!(ui.tabs(), ["Journal", "Onboarding"]);
+    ui.click("doc.reports");
+    ui.click("doc.report-completed");
+    ui.click("doc.query");
+    ui.cx.simulate_input(ui.window, "#project=a");
+    ui.snapshot();
+    ui.click("doc.duplicate");
+    ui.click("doc.report-planned");
+    ui.click("doc.next-quarter");
+    ui.click("doc.journal");
+    ui.click("doc.reports");
+    ui.wait(|s| {
+        s.find("doc.report-completed").is_some_and(|n| n.selected)
+            && s.find("doc.query")
+                .is_some_and(|n| n.value.as_deref() == Some("#project=a"))
+    });
+    assert_eq!(ui.tabs().len(), 4);
+}
+
+#[gpui::test]
+fn tabs_restore_queries_periods_and_active_document(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ui = launch(cx, dir.path());
+    ui.wait(|s| s.find("doc.entry").is_some_and(|n| n.focused));
+    ui.enter("## Setup\n\nFirst steps");
+    ui.wait(|s| s.find("doc.open-section-0").is_some());
+    ui.click("doc.open-section-0");
+    ui.wait(|s| {
+        s.find("doc.row-0").is_some_and(|n| n.label == "Setup") && s.find("doc.entry").is_none()
+    });
+    ui.click("doc.query");
+    ui.cx.simulate_input(ui.window, "absent");
+    ui.wait(|s| s.find("doc.row-0").is_none());
+    ui.click("doc.knowledge");
+    ui.click("doc.facts");
+    ui.click("doc.query");
+    ui.cx.simulate_input(ui.window, "#project=b");
+    ui.snapshot();
+    ui.click("doc.reports");
+    ui.click("doc.next-quarter");
+    ui.click("doc.report-planned");
+    ui.wait(|s| {
+        s.find("doc.report-count")
+            .is_some_and(|n| n.label == "0 tasks")
+    });
+    let shutdown = ui
+        .cx
+        .read(|app| ui.app.read(app).platform().begin_shutdown())
+        .unwrap();
+    shutdown.shutdown(Duration::from_secs(5)).unwrap();
+    ui.cx
+        .update_window(ui.window, |_, w, _| w.remove_window())
+        .unwrap();
+    drop(ui);
+    let mut ui = launch(cx, dir.path());
+    ui.wait(|s| {
+        s.find("doc.report-planned").is_some_and(|n| n.selected)
+            && s.find("doc.next-quarter").is_some_and(|n| n.selected)
+    });
+    assert_eq!(ui.tabs().len(), 4);
+    ui.click("doc.knowledge");
+    ui.wait(|s| {
+        s.find("doc.facts").is_some_and(|n| n.selected)
+            && s.find("doc.query")
+                .is_some_and(|n| n.value.as_deref() == Some("#project=b"))
+    });
+    ui.click("doc.journal");
+    ui.wait(|s| s.find("doc.open-section-0").is_some());
+    ui.click("doc.open-section-0");
+    ui.wait(|s| {
+        s.find("doc.row-0").is_some_and(|n| n.label == "Setup") && s.find("doc.entry").is_none()
+    });
+    assert_eq!(ui.tabs().len(), 4);
+}
+
+#[gpui::test]
+fn duplicate_keeps_graph_focus_and_leaves_the_original_search_alone(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ui = launch(cx, dir.path());
+    ui.wait(|s| s.find("doc.entry").is_some_and(|n| n.focused));
+    ui.enter("## Design\nFact: Local storage ^local\nDecision: Use disk [[^local]]");
+    ui.wait(|s| s.find("doc.row-0").is_some());
+    ui.click("doc.knowledge");
+    ui.click("doc.graph");
+    ui.wait(|s| s.find("doc.graph-node-0").is_some());
+    ui.click("doc.graph-node-0");
+    ui.wait(|s| s.find("doc.copy-link").is_some());
+    ui.click("doc.duplicate");
+    ui.wait(|s| s.find("doc.copy-link").is_some());
+    ui.click("doc.query");
+    ui.cx.simulate_input(ui.window, "type:decision");
+    ui.wait(|s| s.find("doc.graph-node-0").is_some() && s.find("doc.graph-node-1").is_none());
+    ui.key("ctrl-tab");
+    ui.wait(|s| {
+        s.find("doc.graph-node-1").is_some()
+            && s.find("doc.query")
+                .is_some_and(|n| n.value.as_deref() == Some(""))
     });
 }

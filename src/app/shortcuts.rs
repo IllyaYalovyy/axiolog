@@ -1,9 +1,8 @@
 //! Session-local shortcuts contain stable Markdown targets or repeatable queries.
-use super::{Action, Book, CommandContext, Filter, Model, SessionState, graph};
+use super::{Filter, Model};
 use axiolog::{Journal, Period, Report, Row};
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Target {
@@ -24,7 +23,6 @@ pub enum Command {
     Save,
     Cancel,
     Forget(usize),
-    Open(Target),
 }
 
 /// A single-section replacement preserves the header line but may change its anchor.
@@ -81,92 +79,42 @@ impl Model {
         );
     }
 
-    pub(super) fn shortcut(&mut self, cmd: &Command) -> Option<Action> {
+    pub(super) fn shortcut(&mut self, cmd: &Command, shortcuts: &mut Vec<Shortcut>) {
         match cmd {
             Command::Name(pin) => {
-                let current = self
-                    .shortcuts
+                let current = shortcuts
                     .iter()
                     .find(|p| p.target == pin.target)
                     .unwrap_or(pin);
                 self.naming = Some(current.clone());
                 self.focus.0 += 1;
             }
-            Command::Rename(name) => self.naming.as_mut()?.name.clone_from(name),
+            Command::Rename(name) => {
+                if let Some(pin) = self.naming.as_mut() {
+                    pin.name.clone_from(name);
+                }
+            }
             Command::Save => {
-                let pin = self.naming.as_mut()?;
+                let Some(pin) = self.naming.as_mut() else {
+                    return;
+                };
                 pin.name = pin.name.trim().to_owned();
                 if pin.name.is_empty() {
-                    return None;
+                    return;
                 }
-                if let Some(current) = self.shortcuts.iter_mut().find(|p| p.target == pin.target) {
+                if let Some(current) = shortcuts.iter_mut().find(|p| p.target == pin.target) {
                     current.name.clone_from(&pin.name);
                 } else {
-                    self.shortcuts.push(pin.clone());
+                    shortcuts.push(pin.clone());
                 }
                 self.finish_pin();
             }
             Command::Forget(index) => {
-                if *index < self.shortcuts.len() {
-                    self.shortcuts.remove(*index);
+                if *index < shortcuts.len() {
+                    shortcuts.remove(*index);
                 }
             }
             Command::Cancel => self.finish_pin(),
-            Command::Open(target) => {
-                self.naming = None;
-                self.graph = graph::Explorer::default();
-                self.query.clear();
-                match target {
-                    Target::Section(day, anchor) => {
-                        self.browse(Filter::Day(*day));
-                        return Some(Action::Follow(*day, anchor.clone()));
-                    }
-                    Target::View(filter, query) => {
-                        self.query.clone_from(query);
-                        self.browse(*filter);
-                        return Some(Action::Read);
-                    }
-                }
-            }
-        }
-        None
-    }
-}
-
-impl SessionState for Book {
-    fn save(&self) -> Value {
-        let m = self.state.borrow();
-        let view = match m.filter {
-            Filter::Open => "open",
-            Filter::Active => "active",
-            Filter::Today => "today",
-            Filter::Upcoming => "upcoming",
-            Filter::Overdue => "overdue",
-            Filter::Done => "done",
-            _ => "journal",
-        };
-        json!({"view":view,"shortcuts":m.shortcuts})
-    }
-
-    fn restore(&self, saved: &Value, reopen: bool, _: &mut CommandContext<'_>) {
-        let mut m = self.state.borrow_mut();
-        if let Some(list) = saved["shortcuts"].as_array() {
-            m.shortcuts = list
-                .iter()
-                .filter_map(|s| serde_json::from_value(s.clone()).ok())
-                .collect();
-        }
-        if reopen {
-            // The original session format stored the view as a bare string.
-            m.filter = match saved.as_str().or_else(|| saved["view"].as_str()) {
-                Some("open") => Filter::Open,
-                Some("active") => Filter::Active,
-                Some("today") => Filter::Today,
-                Some("upcoming") => Filter::Upcoming,
-                Some("overdue") => Filter::Overdue,
-                Some("done") => Filter::Done,
-                _ => Filter::Journal,
-            };
         }
     }
 }

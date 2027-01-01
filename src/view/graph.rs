@@ -132,12 +132,11 @@ fn focus(node: &GraphNode, page: &Page, cx: &View<'_>) -> gpui::Div {
     let theme = cx.app.theme();
     let mut actions = div().flex().items_center().gap_1().flex_wrap();
     if let Some(row) = &page.source {
-        let event = row
-            .section
-            .as_ref()
-            .map_or(Event::Show(Filter::Day(row.day)), |s| {
-                Event::Follow(row.day, s.anchor.clone())
-            });
+        let event = if row.section.is_some() {
+            Event::OpenSection(row.clone())
+        } else {
+            Event::Show(Filter::Day(row.day))
+        };
         actions = actions
             .child(button(cx, "graph-source", "Open source", event, false))
             .child(button(

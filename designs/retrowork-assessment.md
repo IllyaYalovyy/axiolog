@@ -11,8 +11,11 @@ The pinned revision used here is `504c3e8`.
   activation. Adding Knowledge contributed a View menu item, toolbar command
   and Ctrl+4 through the same registration path as Today. The framework
   repository needed no changes. See [app.rs](../src/app.rs).
-- **A native document can host a non-editor workflow.** The same document
-  handles capture, a virtualized feed, task checkboxes and topic browsing.
+- **Native document tabs support independent workflows.** Axiolog uses a
+  provider per tab and shares the journal worker. RetroWork handles activation,
+  ordering, keyboard switching, dirty indicators and close protection.
+  Axiolog restores each tab's query and filter from module session state.
+  See [workbench tabs](RFC-007-workbench-tabs.md).
   GPUI supplies Markdown rendering. Axiolog owns the parser, tag rules,
   diagram generation, search and layout. The journal library has no GUI
   imports.
@@ -25,11 +28,11 @@ The pinned revision used here is `504c3e8`.
 
 ## Where the boundaries still leak
 
-1. **The shell assumes a source editor.** The window still shows an Editing
-   perspective, document tab and IDE menus for a one-document app. Hiding
-   the bottom dock alone cannot express the intended shell. Add a host
-   configuration for a single document with optional tabs, perspectives
-   and default menu groups.
+1. **The shell assumes a source editor.** The document strip is useful now.
+   The Editing perspective and IDE menus still appear. Host configuration
+   for perspectives and default menu groups would help. Native documents
+   also need a way to change their display title independently of their
+   resource key when a section is renamed.
 2. **Editor dependencies leak into the build.** With GPUI's Tree-sitter
    feature removed, the pinned workbench failed to compile. Calls to
    `root_node()` in `workbench/growth.rs` and

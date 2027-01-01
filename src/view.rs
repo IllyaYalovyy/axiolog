@@ -30,11 +30,14 @@ use retrowork_workbench::{
 };
 use std::cell::RefCell;
 
-use crate::app::{Edit, Event, Model, Panel, strip_task};
+use crate::app::{Edit, Event, Model, Panel, filter_title as view_title, strip_task};
 type View<'a> = ViewContext<'a, Event>;
 
 #[derive(Default)]
-pub struct JournalView(RefCell<Option<Fields>>);
+pub struct JournalView {
+    tabs: RefCell<std::collections::BTreeMap<u64, Fields>>,
+    active: std::cell::Cell<u64>,
+}
 
 struct Fields {
     draft: Entity<EditorState>,
@@ -44,14 +47,14 @@ struct Fields {
     pin: Entity<InputState>,
     _subscriptions: [Subscription; 4],
     focus: u64,
-    document: u64,
+
     list: ListState,
     top: u64,
     last_rows: std::rc::Weak<Vec<Row>>,
 }
 
 impl Fields {
-    fn new(cx: &mut View<'_>, document: u64) -> Self {
+    fn new(cx: &mut View<'_>) -> Self {
         let draft = cx.app.new(|app| {
             EditorState::new(cx.window, app)
                 .language("markdown")
@@ -147,13 +150,12 @@ impl Fields {
             pin,
             _subscriptions: [edit, find, lookup, name],
             focus: 0,
-            document,
             list: ListState::new(0, ListAlignment::Top, px(120.)),
             top: 0,
             last_rows: std::rc::Weak::new(),
         }
     }
-    fn sync(&mut self, model: &Model, cx: &mut View<'_>) {
+    fn sync(&mut self, model: &Model, cx: &mut View<'_>, activated: bool) {
         if self.multiline != model.section_mode() {
             self.multiline = model.section_mode();
             self.draft.update(cx.app, |field, app| {
@@ -172,7 +174,7 @@ impl Fields {
                 field.set_value(model.query.clone(), cx.window, app);
             });
         }
-        if self.focus != model.focus.0 || cx.take_keyboard() {
+        if model.active && (cx.take_keyboard() || activated || self.focus != model.focus.0) {
             self.focus = model.focus.0;
             if let Some(pin) = &model.naming {
                 self.pin.update(cx.app, |input, app| {
@@ -180,7 +182,7 @@ impl Fields {
                     input.focus(cx.window, app);
                     input.set_selected_range(0..pin.name.len(), app);
                 });
-            } else if model.focus.1 {
+            } else if model.focus.1 || (model.section.is_some() && model.editing.is_none()) {
                 self.search
                     .update(cx.app, |field, app| field.focus(cx.window, app));
             } else {
@@ -271,15 +273,13 @@ impl ViewRenderer for JournalView {
         &["journal", "knowledge", "open", "today", "query", "refresh"]
     }
     fn render(&self, model: &Model, cx: &mut View<'_>) -> AnyElement {
-        let mut fields = self.0.borrow_mut();
-        if fields
-            .as_ref()
-            .is_some_and(|f| f.document != model.document)
-        {
-            *fields = None;
-        }
-        let fields = fields.get_or_insert_with(|| Fields::new(cx, model.document));
-        fields.sync(model, cx);
+        let mut tabs = self.tabs.borrow_mut();
+        tabs.retain(|id, _| model.live.contains(id));
+        let fields = tabs
+            .entry(model.document)
+            .or_insert_with(|| Fields::new(cx));
+        let activated = model.active && self.active.replace(model.document) != model.document;
+        fields.sync(model, cx, activated);
         let theme = cx.app.theme();
         div()
             .size_full()
@@ -317,6 +317,13 @@ impl ViewRenderer for JournalView {
                             .flex()
                             .items_center()
                             .gap_2()
+                            .child(button(
+                                cx,
+                                "duplicate",
+                                "Duplicate tab",
+                                Event::Duplicate,
+                                false,
+                            ))
                             .children(shortcuts::pin_view(model, cx))
                             .child(button(cx, "refresh", "Refresh", Event::Refresh, false)),
                     ),
@@ -338,21 +345,7 @@ impl ViewRenderer for JournalView {
                             .when(model.naming.is_some(), |s| {
                                 s.child(shortcuts::name_field(&fields.pin, cx))
                             })
-                            .child(
-                                if let Filter::Report(kind, period) = model.filter
-                                    && model.draft.is_empty()
-                                    && model.editing.is_none()
-                                {
-                                    reports::header(model, kind, period, cx)
-                                } else if model.filter.knowledge()
-                                    && model.draft.is_empty()
-                                    && model.editing.is_none()
-                                {
-                                    knowledge::header(model, &fields.tags, cx)
-                                } else {
-                                    composer(model, fields, cx)
-                                },
-                            )
+                            .child(header(model, fields, cx))
                             .child(if model.filter == Filter::Graph {
                                 graph::view(model, cx)
                             } else {
@@ -362,6 +355,25 @@ impl ViewRenderer for JournalView {
             )
             .into_any_element()
     }
+}
+
+fn header(model: &Model, fields: &Fields, cx: &View<'_>) -> AnyElement {
+    if model.draft.is_empty() && model.editing.is_none() {
+        if model.section.is_some() {
+            return div()
+                .when_some(model.error.as_ref(), |s, e| {
+                    s.child(div().text_color(cx.app.theme().danger).child(e.clone()))
+                })
+                .into_any_element();
+        }
+        if let Filter::Report(kind, period) = model.filter {
+            return reports::header(model, kind, period, cx);
+        }
+        if model.filter.knowledge() {
+            return knowledge::header(model, &fields.tags, cx);
+        }
+    }
+    composer(model, fields, cx)
 }
 
 fn navigation(model: &Model, cx: &View<'_>) -> AnyElement {
@@ -483,27 +495,6 @@ fn edit_header(edit: &Edit, model: &Model, cx: &View<'_>) -> AnyElement {
         Edit::Child(row) => heading.child(format!("Under {}", row.title())),
     }
     .into_any_element()
-}
-
-fn view_title(filter: Filter) -> &'static str {
-    match filter {
-        Filter::Journal => "Journal",
-        Filter::Knowledge
-        | Filter::Graph
-        | Filter::Mentions
-        | Filter::Facts
-        | Filter::FactsOnly
-        | Filter::Decisions
-        | Filter::RelatedTasks => "Knowledge base",
-        Filter::Active => "In progress",
-        Filter::Report(..) => "Task reports",
-        Filter::Open => "Open tasks",
-        Filter::Today => "Today",
-        Filter::Upcoming => "Upcoming",
-        Filter::Overdue => "Overdue",
-        Filter::Done => "Completed",
-        Filter::Day(_) => "Journal entry",
-    }
 }
 
 fn panel_button(cx: &View<'_>, model: &Model, panel: Panel, id: &str, label: &str) -> AnyElement {
@@ -713,6 +704,7 @@ fn stream(model: &Model, fields: &mut Fields, cx: &View<'_>) -> AnyElement {
         }
     });
     let filter = model.filter;
+    let single = model.section.is_some();
     let items = model.rows.clone();
     let grouped =
         matches!(model.filter, Filter::Journal | Filter::Day(_)) && model.query.is_empty();
@@ -757,7 +749,7 @@ fn stream(model: &Model, fields: &mut Fields, cx: &View<'_>) -> AnyElement {
                 ) {
                     knowledge::fact(row, index, &observer, &sink, app)
                 } else if let Some(section) = &row.section {
-                    section_view(row, section, index, &observer, &sink, app)
+                    section_view(row, section, index, single, &observer, &sink, app)
                 } else {
                     entry(row, &index.to_string(), grouped, &observer, &sink, app)
                 },
@@ -781,6 +773,7 @@ fn section_action(
         Event::Continue(_) => IconName::CornerDownRight,
         Event::Classify(_) => IconName::Tags,
         Event::Shortcut(_) => IconName::Pin,
+        Event::OpenSection(_) => IconName::SquareArrowOutUpRight,
         Event::Progress(row) if row.started().is_some() => IconName::Pause,
         Event::Progress(_) => IconName::Play,
         _ => IconName::BookOpen,
@@ -815,6 +808,7 @@ fn section_header(
     row: &Row,
     section: &Section,
     index: usize,
+    single: bool,
     observer: &Observer,
     sink: &std::rc::Rc<EventSink<Event>>,
     app: &App,
@@ -883,6 +877,17 @@ fn section_header(
                 .gap_2()
                 .child(heading)
                 .child(section_action(
+                    format!("open-section-{index}"),
+                    if single { "Show day" } else { "Open tab" },
+                    if single {
+                        Event::Show(Filter::Day(row.day))
+                    } else {
+                        Event::OpenSection(row.clone())
+                    },
+                    observer,
+                    sink,
+                ))
+                .child(section_action(
                     format!("pin-{index}"),
                     "Pin",
                     Event::Shortcut(Command::Name(Shortcut {
@@ -900,13 +905,14 @@ fn section_view(
     row: &Row,
     section: &Section,
     index: usize,
+    single: bool,
     observer: &Observer,
     sink: &std::rc::Rc<EventSink<Event>>,
     app: &App,
 ) -> AnyElement {
     let theme = app.theme();
     let edit = std::rc::Rc::new(Event::StartEdit(row.clone()));
-    let mut content = section_header(row, section, index, observer, sink, app);
+    let mut content = section_header(row, section, index, single, observer, sink, app);
     if section.heading.is_empty() && matches!(section.parts.as_slice(), [Part::Task(_)]) {
         return content.into_any_element();
     }

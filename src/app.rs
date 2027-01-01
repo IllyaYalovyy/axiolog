@@ -1,8 +1,8 @@
-//! Journal and agenda modules share a single file owner and command destination.
-use std::fmt::Write as _;
+//! Independent workbench tabs share a journal worker and one file owner.
 
 pub mod graph;
 pub mod shortcuts;
+mod tabs;
 use anyhow::{Result, anyhow};
 use axiolog::{Filter, Journal, Profile, Row, Topic, search_tags};
 use chrono::Local;
@@ -14,13 +14,18 @@ use retrowork_platform::{
 };
 use retrowork_workbench::views::{self, ViewRenderers, WorkbenchModule};
 use semver::Version;
+use shortcuts::Shortcut;
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
+    collections::BTreeMap,
+    fmt::Write as _,
     path::{Path, PathBuf},
-    rc::Rc,
+    rc::{Rc, Weak},
     sync::mpsc,
     thread,
 };
+pub(crate) use tabs::filter_title;
+use tabs::{Factory, Tab};
 
 const JOURNAL: &str = "axiolog.journal";
 const PAGE: usize = 60;
@@ -66,22 +71,23 @@ impl Module for JournalModule {
             .spawn(move || serve(&folder, &inbox, &receiver))
             .map_err(|e| ActivationError::new(e.to_string()))?;
         let book = Rc::new(Book {
-            state: RefCell::new(Model::default()),
+            serial: Cell::default(),
+            tabs: RefCell::default(),
+            shortcuts: RefCell::default(),
             sender: RefCell::new(Some(sender)),
             worker: RefCell::new(Some(worker)),
         });
         cx.provide(book.clone())?;
         cx.manage(book.clone());
         cx.session_state(book.clone())?;
-        let resume = book.clone();
         cx.command(
             CommandId::literal("axiolog.resume"),
             "Resume journal",
             move |cx| {
-                cx.shell
-                    .open_document(DocumentKind::literal(JOURNAL), "stream");
-                let filter = resume.state.borrow().filter;
-                resume.apply(&Event::Show(filter));
+                if cx.shell.active_document().is_none() {
+                    cx.shell
+                        .open_document(DocumentKind::literal(JOURNAL), "stream");
+                }
                 Ok(())
             },
         )?;
@@ -102,8 +108,16 @@ impl Module for JournalModule {
         command(
             cx,
             &book,
+            "axiolog.new",
+            "New journal tab",
+            "ctrl-t",
+            Event::NewTab,
+        )?;
+        command(
+            cx,
+            &book,
             "axiolog.search",
-            "Search journal",
+            "Search current tab",
             "ctrl-k",
             Event::Find,
         )?;
@@ -175,10 +189,7 @@ fn command(
     let book = book.clone();
     let name = CommandId::literal(id);
     cx.command(name.clone(), title, move |cx| {
-        cx.shell
-            .open_document(DocumentKind::literal(JOURNAL), "stream");
-        book.apply(&event);
-        Ok(())
+        book.command(cx.shell, &event)
     })?;
     cx.menu_item(MenuId::literal(MENU_VIEW), id, title, name.clone(), None, 5)?;
     let icon = match id {
@@ -187,25 +198,11 @@ fn command(
         "axiolog.tasks" => "list-checks",
         "axiolog.today" => "calendar-check",
         "axiolog.search" => "search",
+        "axiolog.new" => "plus",
         _ => "refresh-cw",
     };
     cx.toolbar_item(id, title, Some(icon), name.clone(), None, 10)?;
     cx.key_binding(key, name, None)
-}
-
-struct Factory(Rc<Book>);
-impl DocumentFactory for Factory {
-    fn open(
-        &self,
-        _: &OpenRequest<'_>,
-        _: &mut CommandContext<'_>,
-    ) -> Result<OpenedDocument, CommandError> {
-        self.0.state.borrow_mut().document += 1;
-        Ok(OpenedDocument {
-            title: "Axiolog".into(),
-            provider: self.0.clone(),
-        })
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
@@ -233,6 +230,9 @@ pub struct Model {
     pub panel: Panel,
     pub selection: Option<std::ops::Range<usize>>,
     pub document: u64,
+    pub active: bool,
+    pub live: Vec<u64>,
+    pub section: Option<String>,
     pub pending: bool,
     pub top: u64,
     pub next_offset: Option<usize>,
@@ -267,13 +267,6 @@ impl Model {
     }
 
     fn find(&mut self) {
-        if !matches!(
-            self.filter,
-            Filter::Graph | Filter::Report(..) | Filter::Active
-        ) {
-            self.filter = Filter::Journal;
-        }
-        self.top += 1;
         self.focus = (self.focus.0 + 1, true);
     }
 
@@ -492,6 +485,11 @@ impl NativeModel for Model {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
+    NewTab,
+    Duplicate,
+    OpenSection(Row),
+    OpenShortcut(Shortcut),
+    Clear,
     Shortcut(shortcuts::Command),
     Graph(graph::Navigate),
     AddAnchor(Row, usize),
@@ -527,7 +525,9 @@ pub enum Event {
 }
 
 struct Book {
-    state: RefCell<Model>,
+    serial: Cell<u64>,
+    tabs: RefCell<BTreeMap<u64, Weak<Tab>>>,
+    shortcuts: RefCell<Vec<Shortcut>>,
     sender: RefCell<Option<mpsc::SyncSender<Request>>>,
     worker: RefCell<Option<thread::JoinHandle<()>>>,
 }
@@ -542,7 +542,7 @@ impl ModuleResource for Book {
     }
 }
 
-impl NativeProvider for Book {
+impl NativeProvider for Tab {
     type Model = Model;
     fn can_close(&self) -> Result<(), CloseError> {
         let model = self.state.borrow();
@@ -553,22 +553,30 @@ impl NativeProvider for Book {
         }
         Ok(())
     }
-    fn model(&self, _: &Shell) -> Model {
-        self.state.borrow().clone()
+    fn model(&self, shell: &Shell) -> Model {
+        let mut model = self.state.borrow().clone();
+        model.active = shell.active_document().is_some_and(|d| d.id == self.id);
+        model.live = self.book.tabs.borrow().keys().copied().collect();
+        model.shortcuts.clone_from(&self.book.shortcuts.borrow());
+        model
     }
-    fn handle_native(&self, event: &Event, _: &mut CommandContext<'_>) -> Result<(), CommandError> {
-        self.apply(event);
-        Ok(())
+    fn handle_native(
+        &self,
+        event: &Event,
+        cx: &mut CommandContext<'_>,
+    ) -> Result<(), CommandError> {
+        self.route(event, cx.shell)
     }
 }
 
-impl Book {
+impl Tab {
     fn apply(&self, event: &Event) {
         let mut m = self.state.borrow_mut();
         m.selection = None;
         let mut action = Action::Read;
         match event {
             Event::Draft(text) => {
+                m.focus.1 = false;
                 m.draft.clone_from(text);
                 return;
             }
@@ -581,30 +589,32 @@ impl Book {
                 action = Action::Lookup;
             }
             Event::Search(text) => {
+                m.focus.1 = true;
                 m.graph.offset = 0;
                 m.query.clone_from(text);
                 m.top += 1;
             }
-            Event::Show(filter) => {
+            Event::Show(_)
+            | Event::NewTab
+            | Event::Duplicate
+            | Event::Follow(..)
+            | Event::OpenSection(_)
+            | Event::OpenTopic(..)
+            | Event::OpenShortcut(_) => unreachable!("handled in route"),
+            Event::Clear => {
                 m.query.clear();
-                m.browse(*filter);
+                let filter = m.filter;
+                m.browse(filter);
             }
             Event::Browse(filter) => m.browse_tab(*filter),
             Event::Topic(tag) => m.toggle_topic(tag),
-            Event::OpenTopic(tag, task) => {
-                m.query.clone_from(tag);
-                m.browse(if *task {
-                    Filter::RelatedTasks
-                } else {
-                    Filter::Knowledge
-                });
+            Event::Find => {
+                m.find();
+                return;
             }
-            Event::Find => m.find(),
             Event::Shortcut(cmd) => {
-                let Some(next) = m.shortcut(cmd) else {
-                    return;
-                };
-                action = next;
+                m.shortcut(cmd, &mut self.book.shortcuts.borrow_mut());
+                return;
             }
             Event::Next if m.pending || m.next_offset.is_none() => return,
             Event::Next => action = Action::Extend,
@@ -623,13 +633,6 @@ impl Book {
                 if !m.begin(row, true) {
                     return;
                 }
-            }
-            Event::Follow(day, anchor) => {
-                m.filter = Filter::Day(*day);
-                m.query.clear();
-                m.top += 1;
-                m.focus = (m.focus.0 + 1, false);
-                action = Action::Follow(*day, anchor.clone());
             }
             Event::Heading
             | Event::AddAnchor(..)
@@ -676,6 +679,8 @@ impl Book {
             m.graph = graph::Explorer::default();
         }
         let request = Request {
+            document: m.document,
+            section: m.section.clone(),
             graph: (m.graph.focus, m.graph.offset),
             generation: m.generation,
             lookup: m.lookup.clone(),
@@ -686,7 +691,9 @@ impl Book {
             } else {
                 0
             },
-            limit: if writing && !matches!(action, Action::Save(None, _)) {
+            limit: if (writing && !matches!(action, Action::Save(None, _)))
+                || matches!(action, Action::Sync)
+            {
                 m.rows.len().max(PAGE)
             } else {
                 PAGE
@@ -694,6 +701,7 @@ impl Book {
             action,
         };
         if self
+            .book
             .sender
             .borrow()
             .as_ref()
@@ -731,7 +739,7 @@ enum Action {
     Inspect(Row, usize),
     Lookup,
     Read,
-    Follow(chrono::NaiveDate, String),
+    Sync,
     Extend,
     Refresh,
     Toggle(Row),
@@ -739,6 +747,8 @@ enum Action {
     Save(Option<Edit>, String),
 }
 struct Request {
+    document: u64,
+    section: Option<String>,
     graph: (Option<i64>, usize),
     lookup: (String, usize),
     generation: u64,
@@ -764,6 +774,28 @@ impl Request {
         journal.topic_page(&self.lookup.0, self.lookup.1, TAG_PAGE + 1)
     }
 
+    fn new_entry(&self, text: &str, today: chrono::NaiveDate) -> String {
+        let mut entry = text.to_owned();
+        if quick_task(self.filter, text) && strip_task(text).is_none() {
+            entry.insert_str(0, "[ ] ");
+        }
+        if quick_task(self.filter, text) && !entry.contains(" scheduled:: ") {
+            match self.filter {
+                Filter::Today => schedule(&mut entry, today),
+                Filter::Upcoming => schedule(&mut entry, today + chrono::Duration::days(1)),
+                _ => {}
+            }
+        }
+        if self.filter == Filter::Active
+            && quick_task(self.filter, text)
+            && entry.trim_start_matches("- ").starts_with("[ ] ")
+            && !entry.contains(" started:: ")
+        {
+            let _ = write!(entry, " started:: {today}");
+        }
+        entry
+    }
+
     fn run(&self, journal: &mut Journal) -> Result<Results> {
         let today = Local::now().date_naive();
         let (mut focus, offset) = self.graph;
@@ -776,16 +808,7 @@ impl Request {
                     ..Results::default()
                 });
             }
-            Action::Read | Action::Extend => {}
-            Action::Follow(day, anchor) => {
-                let row = journal.section(*day, anchor).ok_or_else(|| {
-                    anyhow!("Source section unavailable. Check the heading in {day}.md.")
-                })?;
-                return Ok(Results {
-                    rows: vec![row.clone()],
-                    ..Results::default()
-                });
-            }
+            Action::Read | Action::Extend | Action::Sync => {}
             Action::Refresh => journal.refresh()?,
             Action::Toggle(row) => journal.toggle_on(row, today)?,
             Action::Progress(row) => journal.progress(row, today)?,
@@ -796,24 +819,7 @@ impl Request {
             Action::Save(Some(Edit::Child(row)), text) => journal.add_child(row, text)?,
 
             Action::Save(None, text) => {
-                let mut entry = text.clone();
-                if quick_task(self.filter, text) && strip_task(text).is_none() {
-                    entry.insert_str(0, "[ ] ");
-                }
-                if quick_task(self.filter, text) && !entry.contains(" scheduled:: ") {
-                    match self.filter {
-                        Filter::Today => schedule(&mut entry, today),
-                        Filter::Upcoming => schedule(&mut entry, today + chrono::Duration::days(1)),
-                        _ => {}
-                    }
-                }
-                if self.filter == Filter::Active
-                    && quick_task(self.filter, text)
-                    && entry.trim_start_matches("- ").starts_with("[ ] ")
-                    && !entry.contains(" started:: ")
-                {
-                    let _ = write!(entry, " started:: {today}");
-                }
+                let entry = self.new_entry(text, today);
                 journal.append(today, &entry)?;
             }
         }
@@ -824,7 +830,39 @@ impl Request {
         } else {
             Some(self.topics(journal)?)
         };
+        if let (Filter::Day(day), Some(anchor)) = (self.filter, &self.section) {
+            let anchor = match &renamed {
+                Some((shortcuts::Target::Section(_, old), shortcuts::Target::Section(_, new)))
+                    if old == anchor =>
+                {
+                    new
+                }
+                _ => anchor,
+            };
+            let row = journal.section(day, anchor).ok_or_else(|| {
+                anyhow!("Source section unavailable. Check the heading in {day}.md.")
+            })?;
+            return Ok(Results {
+                rows: if self.query.is_empty() {
+                    vec![row.clone()]
+                } else {
+                    journal
+                        .rows(self.filter, &self.query, today)?
+                        .into_iter()
+                        .filter(|r| r.line == row.line)
+                        .collect()
+                },
+                renamed,
+                topics,
+                ..Results::default()
+            });
+        }
         if self.filter == Filter::Graph {
+            if matches!(self.action, Action::Sync)
+                && focus.is_some_and(|id| journal.graph_node(id).is_err())
+            {
+                focus = None;
+            }
             return Ok(Results {
                 graph: Some(graph::Page::load(journal, focus, &self.query, offset)?),
                 renamed,
@@ -860,12 +898,10 @@ impl Request {
     fn finish(self, model: &mut Model, mut result: Result<Results>) {
         if let Ok(results) = &result
             && let Some((before, after)) = &results.renamed
+            && let Some(pin) = &mut model.naming
+            && &pin.target == before
         {
-            for pin in model.shortcuts.iter_mut().chain(model.naming.iter_mut()) {
-                if &pin.target == before {
-                    pin.target.clone_from(after);
-                }
-            }
+            pin.target.clone_from(after);
         }
         if self.lookup == model.lookup
             && let Ok(results) = &mut result
@@ -895,7 +931,12 @@ impl Request {
             model.panel = Panel::Closed;
             model.draft.clear();
             model.editing = None;
-            model.focus = (model.focus.0 + 1, model.filter.knowledge());
+            model.focus = (
+                model.focus.0 + 1,
+                model.filter.knowledge()
+                    || model.section.is_some()
+                    || matches!(model.filter, Filter::Report(..)),
+            );
         }
         match result {
             Ok(Results {
@@ -921,8 +962,7 @@ impl Request {
                 model.error = None;
             }
             Err(e) => {
-                if matches!(self.action, Action::Follow(..)) && self.generation == model.generation
-                {
+                if self.section.is_some() && self.generation == model.generation {
                     model.rows = Rc::default();
                     model.next_offset = None;
                 }
@@ -945,7 +985,7 @@ fn serve(root: &Path, inbox: &Inbox, requests: &mpsc::Receiver<Request>) {
         if inbox
             .post_blocking(Box::new(move |cx| {
                 if let Some(book) = cx.services.get::<Book>() {
-                    request.finish(&mut book.state.borrow_mut(), result);
+                    book.finish(request, result);
                 }
             }))
             .is_err()

@@ -21,6 +21,35 @@ The first command opens `~/Axiolog`. The second opens the folder you specify.
 Use a fresh folder to try the app. Axiolog reads `journal/YYYY-MM-DD.md` and
 writes edits back to those files. Keep backups of any existing notes.
 
+## Work with tabs
+
+Click a sidebar destination to open its workbench tab. Click it again to
+return to the same tab with its draft, filters and scroll position. Keep
+a note open with **Open tab** beside the heading. In the section tab,
+click the text to edit or **Show day** to open the surrounding journal.
+Quick access links and tag badges also open named tabs.
+
+Use **Duplicate tab** to compare views. For example, leave one task report
+on **Completed · Last month** and change the second to **Planned · Next
+quarter**. Duplication copies the view and search. It leaves an unfinished
+draft in its original tab. The tabs share the same Markdown files, and a
+save updates other views without replacing their drafts.
+
+| Shortcut | Action |
+|---|---|
+| **Ctrl+T** or **+** in the toolbar | Open another journal tab for writing |
+| **Ctrl+Tab** | Return to the last used tab |
+| **Ctrl+Page Up** / **Ctrl+Page Down** | Select the previous or next tab |
+| **Ctrl+W** | Close the current tab |
+| **Ctrl+K** | Search the current tab |
+| **Ctrl+1** through **Ctrl+4** | Return to Journal, Open tasks, Today or Knowledge base |
+
+An asterisk marks a tab with an unsaved edit or a pending write. Save or
+cancel the draft before closing its tab. A normal restart restores the
+open tabs, active destination, view queries and report periods. Drafts,
+scroll positions and selected graph nodes stay in memory for the current
+session. A tab keeps its opening title if you rename the source section.
+
 ## Use the journal
 
 Open the journal with **Ctrl+1** and start typing. **Enter** adds a new
@@ -37,10 +66,9 @@ indents by two spaces and **Shift+Tab** outdents.
   preserves its original time. **Continue** starts a new section for today
   with a Markdown link to the earlier one. Click **Continued from** to open
   the source. Renaming the original heading can break that link.
-- **Ctrl+K** searches the whole journal. Search results show complete sections.
-  For example, `review estimate` finds the example below even though the
-  words appear in different paragraphs. Clicking the search box directly
-  searches the current view.
+- For a journal-wide search, press **Ctrl+1** then **Ctrl+K**. Results show
+  whole sections, so `review estimate` can match words in different
+  paragraphs of the same section.
 - **Ctrl+R** reloads external changes. If a save conflicts, copy the draft,
   cancel the edit, refresh and reopen the updated entry.
 
@@ -306,8 +334,9 @@ See the [desktop design](designs/RFC-001-desktop-journal.md),
 [journal sections](designs/RFC-002-journal-sections.md),
 [knowledge design](designs/RFC-003-knowledge.md),
 [structured tags and editing](designs/RFC-004-knowledge-editor.md),
-[knowledge graph](designs/RFC-005-knowledge-graph.md) and
-[quick access and reports](designs/RFC-006-quick-access-and-task-reports.md)
+[knowledge graph](designs/RFC-005-knowledge-graph.md),
+[quick access and reports](designs/RFC-006-quick-access-and-task-reports.md) and
+[workbench tabs](designs/RFC-007-workbench-tabs.md)
 for the design decisions.
 Axiolog registers Journal, Tasks and Knowledge as compiled RetroWork modules.
 The [framework assessment](designs/retrowork-assessment.md) covers the integration.

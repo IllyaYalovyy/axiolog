@@ -171,7 +171,7 @@ fn tag_search(m: &Model, input: &Entity<InputState>, cx: &View<'_>, insert: bool
         cx,
         "all-tags",
         "All",
-        Event::Show(m.filter),
+        Event::Clear,
         m.query.is_empty(),
     ));
     if m.filter != Filter::Mentions {
@@ -274,12 +274,11 @@ pub(super) fn fact(
     sink: &Rc<EventSink<Event>>,
     app: &App,
 ) -> AnyElement {
-    let source = row
-        .section
-        .as_ref()
-        .map_or(Event::Show(Filter::Day(row.day)), |section| {
-            Event::Follow(row.day, section.anchor.clone())
-        });
+    let source = if row.section.is_some() {
+        Event::OpenSection(row.clone())
+    } else {
+        Event::Show(Filter::Day(row.day))
+    };
     let mut card = div()
         .relative()
         .flex()
