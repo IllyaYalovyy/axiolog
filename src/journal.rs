@@ -2,6 +2,8 @@
 //! snapshot that produced them, including when a task appears in another view.
 
 mod attachments;
+mod checklists;
+pub use checklists::CheckItem;
 mod reports;
 pub use reports::{Period, Report};
 mod graph;
@@ -30,6 +32,7 @@ use tempfile::NamedTempFile;
 pub enum Filter {
     #[default]
     Journal,
+    Checklists,
     Knowledge,
     Graph,
     Mentions,
@@ -161,7 +164,7 @@ impl Journal {
         journal.index.execute_batch(
             "PRAGMA foreign_keys = ON; CREATE VIRTUAL TABLE search USING fts5(body, context, day UNINDEXED);
              CREATE TABLE blocks(id INTEGER PRIMARY KEY, day TEXT, line INTEGER,
-                root INTEGER, visible INTEGER, done INTEGER, scheduled TEXT, due TEXT, facts INTEGER, decisions INTEGER, profile TEXT);
+                root INTEGER, visible INTEGER, done INTEGER, scheduled TEXT, due TEXT, facts INTEGER, decisions INTEGER, profile TEXT, checklist INTEGER);
              CREATE TABLE activity(block INTEGER REFERENCES blocks(id) ON DELETE CASCADE,kind TEXT,start TEXT,stop TEXT);
              CREATE INDEX by_owner ON activity(block);
              CREATE INDEX by_activity ON activity(kind,start,stop);
@@ -567,6 +570,7 @@ impl Journal {
             Filter::Day(_) => "visible AND b.day = ?1",
             Filter::Active | Filter::Report(..) => "1",
             Filter::Open => "done = 0",
+            Filter::Checklists => "checklist",
             Filter::Done => "done = 1",
             Filter::Today => "done = 0 AND (scheduled <= ?1 OR due <= ?1)",
             Filter::Overdue => "done = 0 AND due < ?1",
@@ -640,7 +644,7 @@ impl Journal {
 
 fn index_day(db: &Connection, day: &str, rows: &BTreeMap<usize, Row>) -> Result<()> {
     let mut insert = db.prepare(
-        "INSERT INTO blocks(day,line,root,visible,done,scheduled,due,facts,decisions,profile) VALUES(?,?,?,?,?,?,?,?,?,?)",
+        "INSERT INTO blocks(day,line,root,visible,done,scheduled,due,facts,decisions,profile,checklist) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
     )?;
     let mut search = db.prepare("INSERT INTO search(rowid,body,context,day) VALUES(?,?,?,?)")?;
     let mut tag = db.prepare("INSERT INTO tags VALUES(?,?,?,?)")?;
@@ -666,7 +670,8 @@ fn index_day(db: &Connection, day: &str, rows: &BTreeMap<usize, Row>) -> Result<
                 .iter()
                 .filter(|s| s.kind == Kind::Decision)
                 .count(),
-            knowledge::profile_name(row)
+            knowledge::profile_name(row),
+            row.section.as_ref().is_some_and(|s| s.checklist)
         ])?;
         let id = db.last_insert_rowid();
         reports::index(db, id, row)?;

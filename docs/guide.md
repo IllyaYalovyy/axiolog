@@ -1,6 +1,6 @@
 # Axiolog guide
 
-[Installation](../README.md#install) · [Journal](#use-the-journal) · [Knowledge base](#knowledge-base) · [Tasks](#tasks) · [Attachments](#attachments)
+[Installation](../README.md#install) · [Journal](#use-the-journal) · [Knowledge base](#knowledge-base) · [Tasks](#tasks) · [Checklists](#checklists) · [Attachments](#attachments)
 
 ## Work with tabs
 
@@ -24,6 +24,7 @@ save updates other views without replacing their drafts.
 | **Ctrl+W** | Close the current tab |
 | **Ctrl+K** | Search the current tab |
 | **Ctrl+1** through **Ctrl+4** | Return to Journal, Open tasks, Today or Knowledge base |
+| **Ctrl+5** | Open Checklists |
 
 An asterisk marks a tab with an unsaved edit or a pending write. Save or
 cancel the draft before closing its tab. A normal restart restores the
@@ -249,9 +250,48 @@ Keep `assets/` with `journal/` when moving or backing up your notes. Duplicate
 filenames get a numeric suffix. Canceling a draft or removing a link leaves
 the copied file in place.
 
+## Checklists
+
+For something you reuse, such as a packing list, press **Ctrl+5** and choose
+**New checklist**. Replace the selected title, click **Add item** for each
+line and press **Ctrl+Enter** to save. Axiolog stores the list in today's
+journal. You can also write it directly in Markdown.
+
+```markdown
+## Weekend trip
+
+#checklist #travel
+
+### Carry on
+- [x] Phone charger
+- [ ] Tickets
+
+### Before leaving
+- [ ] Close windows
+```
+
+Search **Checklists** by title, item text or tags. Choose **Open tab** to
+use a list or **Pin** for quick access. Click a checkbox in the journal or
+the list tab to toggle it. Click the title or item text to edit the section.
+**Reset** immediately clears all checked boxes in that section, including
+subsections. The list stays available even when every box is checked.
+
+To reuse an existing section, edit it and choose **Insert → Checklist**.
+The marker `#checklist` belongs on the heading or a line containing only
+tags. Axiolog also recognizes `#check-list`, `#checklists` and the imported
+folder tag `#check-lists`. A mention in prose, a task or a code example
+leaves the section unchanged. **Convert list items** turns plain bullets
+and numbered lines into checkboxes in the draft. Review it before saving
+or choose **Cancel** to leave the original intact.
+
+The whole section remains searchable as one record. Its checkboxes stay
+out of task views, reports and task counts. Checking an item writes no
+completion dates. Keep work you want to track in a separate section.
+Removing the checklist marker makes the checkboxes ordinary tasks again.
+
 ## Tasks
 
-- Type `- [ ] Send the invoice` on its own line anywhere in a section.
+- Type `- [ ] Send the invoice` on its own line in a regular journal section.
   **Make task** converts a single line into a checkbox. **Add task** appends
   a checkbox to a longer draft.
 - Click a checkbox to complete or reopen a task. Click the text to edit

@@ -2,6 +2,7 @@
 
 mod about;
 mod attachments;
+mod checklists;
 mod graph;
 mod knowledge;
 mod markdown;
@@ -391,6 +392,9 @@ fn header(model: &Model, fields: &Fields, cx: &View<'_>) -> AnyElement {
         if let Filter::Report(kind, period) = model.filter {
             return reports::header(model, kind, period, cx);
         }
+        if model.filter == Filter::Checklists {
+            return checklists::header(model, cx);
+        }
         if model.filter.knowledge() {
             return knowledge::header(model, &fields.tags, &fields.links, cx);
         }
@@ -407,6 +411,12 @@ fn navigation(model: &Model, cx: &View<'_>) -> AnyElement {
             "Knowledge base",
             Filter::Knowledge,
             IconName::Library,
+        ),
+        (
+            "checklists",
+            "Checklists",
+            Filter::Checklists,
+            IconName::SquareCheck,
         ),
         ("open", "All open", Filter::Open, IconName::ListChecks),
         ("active", "In progress", Filter::Active, IconName::Play),
@@ -511,9 +521,10 @@ fn edit_header(edit: &Edit, model: &Model, cx: &View<'_>) -> AnyElement {
     match edit {
         Edit::Replace(row) => heading
             .child(format!("Editing {} · line {}", row.day, row.line + 1))
-            .when(row.text == model.draft, |s| {
-                s.child(button(cx, "add-child", "Add subtask", Event::Child, false))
-            }),
+            .when(
+                row.text == model.draft && !row.section.as_ref().is_some_and(|s| s.checklist),
+                |s| s.child(button(cx, "add-child", "Add subtask", Event::Child, false)),
+            ),
         Edit::Child(row) => heading.child(format!("Under {}", row.title())),
     }
     .into_any_element()
@@ -542,6 +553,15 @@ fn panel_content(cx: &View<'_>, model: &Model, fields: &Fields) -> Option<AnyEle
                 false,
             ));
             if model.section_mode() {
+                if !Section::checklist_draft(&model.draft) {
+                    menu = menu.child(button(
+                        cx,
+                        "mark-checklist",
+                        "Checklist",
+                        Event::Insert("#checklist", ""),
+                        false,
+                    ));
+                }
                 for (id, label, text, placeholder) in [
                     ("subheading", "Subheading", "### Title", "Title"),
                     ("code", "Code", "```rust\n// code\n```", "// code"),
@@ -570,9 +590,11 @@ fn panel_content(cx: &View<'_>, model: &Model, fields: &Fields) -> Option<AnyEle
     }
 }
 
-fn save_label(model: &Model) -> &'static str {
+fn save_label(model: &Model, checklist: bool) -> &'static str {
     if model.saving {
         "Saving…"
+    } else if checklist {
+        "Save checklist"
     } else if model.editing.is_some() {
         "Save"
     } else if model.section_mode() {
@@ -582,8 +604,21 @@ fn save_label(model: &Model) -> &'static str {
     }
 }
 
+fn convert_label(draft: &str, checklist: bool, task: bool) -> &'static str {
+    if checklist {
+        "Add item"
+    } else if task {
+        "Task"
+    } else if draft.contains('\n') || draft.starts_with('#') {
+        "Add task"
+    } else {
+        "Make task"
+    }
+}
+
 fn composer(model: &Model, fields: &Fields, cx: &View<'_>) -> AnyElement {
     let theme = cx.app.theme();
+    let checklist = model.section_mode() && Section::checklist_draft(&model.draft);
     let task = strip_task(&model.draft).is_some() && !model.draft.contains('\n');
     div()
         .flex()
@@ -617,7 +652,13 @@ fn composer(model: &Model, fields: &Fields, cx: &View<'_>) -> AnyElement {
                 .items_center()
                 .gap_2()
                 .child(draft_field(cx, &fields.draft))
-                .child(button(cx, "save", save_label(model), Event::Save, true)),
+                .child(button(
+                    cx,
+                    "save",
+                    save_label(model, checklist),
+                    Event::Save,
+                    true,
+                )),
         )
         .child(
             div()
@@ -632,16 +673,13 @@ fn composer(model: &Model, fields: &Fields, cx: &View<'_>) -> AnyElement {
                 .child(button(
                     cx,
                     "convert",
-                    if task {
-                        "Task"
-                    } else if model.draft.contains('\n') || model.draft.starts_with('#') {
-                        "Add task"
-                    } else {
-                        "Make task"
-                    },
+                    convert_label(&model.draft, checklist, task),
                     Event::Convert,
                     task,
                 ))
+                .when(checklist, |s| {
+                    s.children(checklists::convert(&model.draft, cx))
+                })
                 .child(panel_button(cx, model, Panel::Tags, "tags", "Tags"))
                 .child(panel_button(cx, model, Panel::Insert, "insert", "Insert"))
                 .child(attachments::picker(cx))
@@ -693,6 +731,8 @@ fn empty_message(model: &Model) -> &'static str {
         "Write a journal entry to start your knowledge base."
     } else if !model.query.is_empty() {
         "No matching entries."
+    } else if model.filter == Filter::Checklists {
+        "Create a checklist or add #checklist on its own line in a journal section."
     } else if model.filter == Filter::Journal {
         "Your journal is empty. Write your first note above."
     } else {
@@ -778,7 +818,12 @@ fn stream(model: &Model, fields: &mut Fields, cx: &View<'_>) -> AnyElement {
                 ) {
                     knowledge::fact(row, index, &observer, &sink, app)
                 } else if let Some(section) = &row.section {
-                    section_view(row, section, index, single, &observer, &sink, app)
+                    if filter == Filter::Checklists {
+                        section_header(row, section, index, single, &observer, &sink, app)
+                            .into_any_element()
+                    } else {
+                        section_view(row, section, index, single, &observer, &sink, app)
+                    }
                 } else {
                     entry(row, &index.to_string(), grouped, &observer, &sink, app)
                 },
@@ -800,6 +845,7 @@ fn section_action(
     let target = sink.events.clone();
     let icon = match &event {
         Event::Continue(_) => IconName::CornerDownRight,
+        Event::Checklist(..) => IconName::RotateCcw,
         Event::Classify(_) => IconName::Tags,
         Event::Shortcut(_) => IconName::Pin,
         Event::OpenSection(_) => IconName::SquareArrowOutUpRight,
@@ -926,7 +972,11 @@ fn section_header(
                     observer,
                     sink,
                 ))
-                .child(section_action(id, "Continue", resume, observer, sink)),
+                .child(if let Some(progress) = section.checklist_progress() {
+                    checklists::progress(row, index, progress, observer, sink, app)
+                } else {
+                    section_action(id, "Continue", resume, observer, sink)
+                }),
         )
 }
 
@@ -940,7 +990,7 @@ fn section_view(
     app: &App,
 ) -> AnyElement {
     let theme = app.theme();
-    let edit = std::rc::Rc::new(Event::StartEdit(row.clone()));
+    let edit = std::rc::Rc::new(row.clone());
     let mut content = section_header(row, section, index, single, observer, sink, app);
     if section.heading.is_empty() && matches!(section.parts.as_slice(), [Part::Task(_)]) {
         return content.into_any_element();
@@ -958,7 +1008,7 @@ fn section_view(
     let mut task_number = 0;
     for (i, part) in section.parts.iter().enumerate() {
         let target = sink.events.clone();
-        let edit = edit.clone();
+        let start_edit = edit.clone();
         let key = format!("md-{index}-{i}");
         let body = div()
             .id(SharedString::from(format!("part-{index}-{i}")))
@@ -968,7 +1018,9 @@ fn section_view(
             .cursor_pointer()
             .hover(|s| s.bg(theme.muted))
             .on_click(move |_, window, app| {
-                target.send_from(window, app, |_| Some((*edit).clone()));
+                target.send_from(window, app, |_| {
+                    Some(Event::StartEdit((*start_edit).clone()))
+                });
             });
         let body = match part {
             Part::Continuation { label, day, anchor } => {
@@ -1013,6 +1065,10 @@ fn section_view(
                 ))
                 .child(sink.rich(key, &format!("•  {text}"))),
             Part::Code(block) => body.child(markdown::code(&key, block, observer, app)),
+            Part::Item(item) => {
+                content = content.child(checklists::item(item, index, &edit, observer, sink, app));
+                continue;
+            }
             Part::Task(task) => {
                 let key = task_key(index, task_number);
                 content = content.child(entry(task, &key, true, observer, sink, app));

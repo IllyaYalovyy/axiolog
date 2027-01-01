@@ -129,6 +129,14 @@ impl Module for JournalModule {
             "Refresh journal",
             "ctrl-r",
             Event::Refresh,
+        )?;
+        command(
+            cx,
+            &book,
+            "axiolog.checklists",
+            "Checklists",
+            "ctrl-5",
+            Event::Show(Filter::Checklists),
         )
     }
 }
@@ -198,6 +206,7 @@ fn command(
         "axiolog.knowledge" => "library",
         "axiolog.tasks" => "list-checks",
         "axiolog.today" => "calendar-check",
+        "axiolog.checklists" => "square-check",
         "axiolog.search" => "search",
         "axiolog.new" => "plus",
         _ => "refresh-cw",
@@ -286,7 +295,7 @@ impl Model {
         self.top += 1;
         self.focus = (
             self.focus.0 + 1,
-            (filter.knowledge() || matches!(filter, Filter::Report(..)))
+            (filter.knowledge() || matches!(filter, Filter::Report(..) | Filter::Checklists))
                 && self.editing.is_none()
                 && self.draft.is_empty(),
         );
@@ -409,6 +418,10 @@ impl Model {
                 self.focus = (self.focus.0 + 1, false);
             }
             Event::Classify(row) => self.classify(row),
+            Event::MakeItems(draft) => {
+                self.draft.clone_from(draft);
+                self.focus = (self.focus.0 + 1, false);
+            }
             Event::InsertTag(name) => self.insert_tag(name),
             Event::Heading => {
                 self.draft.insert_str(0, "## ");
@@ -543,7 +556,9 @@ pub enum Event {
     Child,
     Cancel,
     Save,
+    MakeItems(String),
     Check(Row),
+    Checklist(Row, Option<usize>),
     Progress(Row),
     Convert,
     Schedule(i64),
@@ -640,10 +655,7 @@ impl Tab {
             }
             Event::Browse(filter) => m.browse_tab(*filter),
             Event::Topic(tag) => m.toggle_topic(tag),
-            Event::Find => {
-                m.find();
-                return;
-            }
+            Event::Find => return m.find(),
             Event::Shortcut(cmd) => {
                 m.shortcut(cmd, &mut self.book.shortcuts.borrow_mut());
                 return;
@@ -668,6 +680,7 @@ impl Tab {
                 }
             }
             Event::Heading
+            | Event::MakeItems(_)
             | Event::AddAnchor(..)
             | Event::Child
             | Event::Cancel
@@ -681,10 +694,11 @@ impl Tab {
                 m.change_draft(event);
                 return;
             }
-            Event::Check(_) | Event::Progress(_) if m.editing.is_some() => {
+            Event::Check(_) | Event::Progress(_) | Event::Checklist(..) if m.editing.is_some() => {
                 m.error = Some("Finish editing before changing other entries.".into());
                 return;
             }
+            Event::Checklist(row, line) => action = Action::Checklist(row.clone(), *line),
             Event::Check(row) => action = Action::Toggle(row.clone()),
             Event::Progress(row) => action = Action::Progress(row.clone()),
             Event::Enter(text) if m.section_mode() => {
@@ -704,10 +718,7 @@ impl Tab {
         if !auxiliary {
             m.generation += 1;
         }
-        let writing = matches!(
-            action,
-            Action::Toggle(_) | Action::Progress(_) | Action::Save(..)
-        );
+        let writing = action.writes();
         if writing || matches!(action, Action::Refresh) {
             m.graph = graph::Explorer::default();
         }
@@ -778,9 +789,19 @@ enum Action {
     Extend,
     Refresh,
     Toggle(Row),
+    Checklist(Row, Option<usize>),
     Progress(Row),
     Save(Option<Edit>, String),
 }
+impl Action {
+    fn writes(&self) -> bool {
+        matches!(
+            self,
+            Self::Save(..) | Self::Toggle(_) | Self::Progress(_) | Self::Checklist(..)
+        )
+    }
+}
+
 struct Request {
     document: u64,
     section: Option<String>,
@@ -852,6 +873,7 @@ impl Request {
             }
             Action::Read | Action::Extend | Action::Sync => {}
             Action::Refresh => journal.refresh()?,
+            Action::Checklist(row, line) => journal.update_checklist(row, *line)?,
             Action::Toggle(row) => journal.toggle_on(row, today)?,
             Action::Progress(row) => journal.progress(row, today)?,
             Action::Save(Some(Edit::Replace(row)), text) => {
@@ -860,10 +882,7 @@ impl Request {
             }
             Action::Save(Some(Edit::Child(row)), text) => journal.add_child(row, text)?,
 
-            Action::Save(None, text) => {
-                let entry = self.new_entry(text, today);
-                journal.append(today, &entry)?;
-            }
+            Action::Save(None, text) => journal.append(today, &self.new_entry(text, today))?,
         }
 
         let topics = if matches!(self.action, Action::Read | Action::Extend) && self.generation > 1
@@ -968,10 +987,7 @@ impl Request {
         if self.generation == model.generation {
             model.pending = false;
         }
-        if matches!(
-            self.action,
-            Action::Save(..) | Action::Toggle(_) | Action::Progress(_)
-        ) {
+        if self.action.writes() {
             model.saving = false;
         }
         if result.is_ok()
@@ -985,7 +1001,7 @@ impl Request {
                 model.focus.0 + 1,
                 model.filter.knowledge()
                     || model.section.is_some()
-                    || matches!(model.filter, Filter::Report(..)),
+                    || matches!(model.filter, Filter::Report(..) | Filter::Checklists),
             );
         }
         match result {

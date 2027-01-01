@@ -24,6 +24,8 @@ knowledge base. Editing it in one place updates the others.
   timestamp. Use headings when you need structure.
 - **Tasks with context.** Turn a line into a checkbox, schedule it or track
   work in progress. Review completed work and upcoming plans by month or quarter.
+- **Reusable checklists.** Pin a packing list or routine, check items as you
+  go and reset it for next time. Task reports stay focused on your work.
 - **A searchable knowledge base.** Combine tags like `#project=atlas #cloud=aws`.
   Mark facts and decisions, link the evidence and explore connections in the graph.
 - **Developer notes.** Keep code, Mermaid diagrams, links, zoomable screenshots

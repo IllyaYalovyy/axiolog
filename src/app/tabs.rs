@@ -311,10 +311,7 @@ impl Book {
     pub(super) fn finish(&self, request: Request, result: anyhow::Result<Results>) {
         let source = request.document;
         let sync = result.is_ok()
-            && matches!(
-                request.action,
-                Action::Save(..) | Action::Toggle(_) | Action::Progress(_) | Action::Refresh
-            );
+            && (request.action.writes() || matches!(request.action, Action::Refresh));
         let tabs = self.live();
         if let Ok(results) = &result
             && let Some((before, after)) = &results.renamed
@@ -399,6 +396,7 @@ impl SessionState for Book {
 pub(crate) fn filter_title(filter: Filter) -> &'static str {
     match filter {
         Filter::Journal => "Journal",
+        Filter::Checklists => "Checklists",
         Filter::Knowledge
         | Filter::Graph
         | Filter::Mentions

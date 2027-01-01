@@ -1033,3 +1033,60 @@ fn about_shows_the_package_version_and_preserves_the_draft(cx: &mut TestAppConte
         Some("Keep this thought")
     );
 }
+
+#[gpui::test]
+fn reusable_list_in_its_own_tab(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir(dir.path().join("journal")).unwrap();
+    let path = dir.path().join("journal/2026-01-02.md");
+    fs::write(&path, "## Packing\n#check-lists\n- [ ] Charger\n").unwrap();
+    let mut ui = launch(cx, dir.path());
+    ui.wait(|s| s.find("doc.row-0").is_some());
+    ui.click("doc.checklists");
+    ui.wait(|s| s.find("doc.new-checklist").is_some() && s.find("doc.open-section-0").is_some());
+    ui.click("doc.open-section-0");
+    ui.wait(|s| s.find("doc.item-0-2").is_some());
+    ui.click("doc.item-0-2");
+    ui.wait(|s| s.find("doc.reset-0").is_some());
+    assert!(fs::read_to_string(&path).unwrap().contains("[x] Charger"));
+    ui.click("doc.reset-0");
+    ui.wait(|s| s.find("doc.reset-0").is_none() && s.find("doc.item-0-2").is_some());
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        "## Packing\n#check-lists\n- [ ] Charger\n"
+    );
+}
+
+#[gpui::test]
+fn create_checklist_and_convert_list_lines_in_draft(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ui = launch(cx, dir.path());
+    ui.wait(|s| s.find("doc.checklists").is_some());
+    ui.click("doc.checklists");
+    ui.wait(|s| s.find("doc.new-checklist").is_some());
+    ui.click("doc.new-checklist");
+    ui.wait(|s| s.find("doc.entry").is_some_and(|n| n.focused));
+    ui.cx.simulate_input(ui.window, "Travel");
+    ui.click("doc.convert");
+    ui.enter("Keys\n- Hat\n  1. Cap\n```\n- Code\n```");
+    ui.wait(|s| s.find("doc.row-0").is_some_and(|n| n.label == "Travel"));
+    ui.click("doc.row-0");
+    ui.wait(|s| s.find("doc.make-items").is_some());
+    ui.click("doc.make-items");
+    let snapshot = ui.snapshot();
+    let draft = snapshot
+        .find("doc.entry")
+        .unwrap()
+        .value
+        .as_deref()
+        .unwrap();
+    assert!(
+        draft.ends_with("- [ ] Keys\n- [ ] Hat\n  - [ ] Cap\n```\n- Code\n```"),
+        "{draft}"
+    );
+    ui.click("doc.cancel");
+    ui.wait(|s| {
+        s.find("doc.row-0")
+            .is_some_and(|n| n.value.as_deref().unwrap().contains("- Hat"))
+    });
+}

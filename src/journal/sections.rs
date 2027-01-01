@@ -5,13 +5,14 @@ use anyhow::{Result, ensure};
 use chrono::{NaiveDate, NaiveTime};
 use std::{collections::BTreeMap, fmt::Write as _, sync::Arc};
 
-use super::{CodeBlock, Row, date_in, knowledge, task};
+use super::{CheckItem, CodeBlock, Row, checklists, date_in, knowledge, task};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Section {
     pub time: String,
     pub heading: String,
     pub parts: Vec<Part>,
+    pub checklist: bool,
     pub(super) end: usize,
     pub(super) prose: String,
     pub anchor: String,
@@ -29,6 +30,7 @@ pub enum Part {
     Bullet(usize, String),
     Code(CodeBlock),
     Task(Row),
+    Item(CheckItem),
 }
 
 impl Part {
@@ -53,6 +55,41 @@ impl Part {
 }
 
 impl Section {
+    /// Recognize a checklist in the editor using the journal's fence rules.
+    #[must_use]
+    pub fn checklist_draft(draft: &str) -> bool {
+        let first = draft.lines().next().unwrap_or_default();
+        let heading = first
+            .strip_prefix("## ")
+            .or_else(|| first.strip_prefix("# "))
+            .unwrap_or_default();
+        let mut fence = Fence::default();
+        checklists::marked(heading, draft.lines().filter(|line| !fence.literal(line)))
+    }
+
+    /// Preview conversion of plain Markdown lists in the editor. Fenced examples,
+    /// paragraphs, indentation and existing checkboxes are left alone.
+    #[must_use]
+    pub fn with_checkboxes(draft: &str) -> Option<String> {
+        let mut fence = Fence::default();
+        let mut result = String::new();
+        let mut changed = false;
+        for line in draft.split_inclusive('\n') {
+            let text = line.trim_start();
+            if !fence.literal(line)
+                && let Some(body) = plain_item(text)
+            {
+                result.push_str(&line[..line.len() - text.len()]);
+                result.push_str("- [ ] ");
+                result.push_str(body);
+                changed = true;
+            } else {
+                result.push_str(line);
+            }
+        }
+        changed.then_some(result)
+    }
+
     /// Markdown for a new entry pointing back to this heading.
     #[must_use]
     pub fn continuation(&self, day: NaiveDate) -> String {
@@ -69,6 +106,21 @@ impl Section {
         );
         draft
     }
+}
+
+fn plain_item(line: &str) -> Option<&str> {
+    let (prefix, body) = line.split_once(' ')?;
+    let numbered = prefix
+        .strip_suffix('.')
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+    if !(numbered || matches!(prefix, "-" | "*" | "+"))
+        || body.trim().is_empty()
+        || task(body).0.is_some()
+        || matches!(body.trim(), "[ ]" | "[x]" | "[X]")
+    {
+        return None;
+    }
+    Some(body)
 }
 
 #[derive(Default)]
@@ -225,7 +277,9 @@ pub(super) fn parse(day: NaiveDate, source: &str, revision: u64) -> BTreeMap<usi
             .find(|l| !l.text.is_empty())
             .map_or(start, |l| l.number);
         let mut extract = knowledge::Extract::new(title, first_text);
-        let mut content = parts(day, revision, body, title, &mut extract);
+        let checklist =
+            checklists::marked(title, body.iter().filter(|l| !l.literal).map(|l| l.text));
+        let mut content = parts(day, revision, body, title, checklist, &mut extract);
         let tags = extract.inherit(&mut content, &mut rows);
         let facts = extract.facts;
         let section = Section {
@@ -234,6 +288,7 @@ pub(super) fn parse(day: NaiveDate, source: &str, revision: u64) -> BTreeMap<usi
             anchor,
             end: source[..stop].trim_end_matches(['\n', '\r']).len(),
             parts: content,
+            checklist,
             prose: extract.prose,
         };
         rows.insert(
@@ -306,6 +361,7 @@ fn parts(
     revision: u64,
     lines: &[Line<'_>],
     title: &str,
+    checklist: bool,
     extract: &mut knowledge::Extract,
 ) -> Vec<Part> {
     let mut parts = Vec::new();
@@ -350,8 +406,18 @@ fn parts(
             extract.heading(hashes, name);
             parts.push(Part::Heading(hashes, name.to_owned()));
         } else if let Some(row) = outline.bullet(day, revision, line, &context) {
-            if row.done.is_some() {
-                parts.push(Part::Task(row));
+            if let Some(checked) = row.done {
+                if checklist {
+                    extract.line(row.title(), line.number);
+                    parts.push(Part::Item(CheckItem {
+                        line: row.line,
+                        depth: row.depth,
+                        text: row.title().to_owned(),
+                        checked,
+                    }));
+                } else {
+                    parts.push(Part::Task(row));
+                }
             } else {
                 extract.line(&row.text, line.number);
                 parts.push(Part::Bullet(row.depth, row.text));
